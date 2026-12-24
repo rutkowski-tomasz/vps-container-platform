@@ -1,0 +1,17 @@
+Adjutant includes work by others:
+
+Service catalogue (src/Adjutant/Assets/templates.json.gz)
+  Compose templates from Coolify, https://github.com/coollabsio/coolify, copyright its contributors,
+  Apache License 2.0 (licenses/Apache-2.0.txt). Repackaged: fields the importer does not use were dropped.
+
+Fonts (web/src/fonts)
+  B612 and B612 Mono, copyright 2012 The B612 Project Authors, and Alegreya Sans, copyright 2013 The Alegreya Sans
+  Project Authors, SIL Open Font License 1.1 (licenses/*-OFL-1.1.txt). Latin subsets as packaged by Fontsource.
+
+Linked into the program: YARP and ASP.NET Core (MIT), Microsoft.Data.Sqlite (MIT), SQLite (public domain),
+SQLitePCLRaw (Apache-2.0), YamlDotNet (MIT). In the interface: SolidJS (MIT), xterm.js (MIT).
+
+The QR code encoder in web/src/qr.ts was written for this project. "QR Code" is a registered trademark of
+DENSO WAVE INCORPORATED.
+
+Dokploy and Coolify were read while designing this (docs/REFERENCE.md). Apart from the catalogue above, no code was copied.

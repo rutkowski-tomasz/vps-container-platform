@@ -1,0 +1,147 @@
+# How Adjutant works
+
+One program, `adj`, is everything: control plane, node agent, reverse proxy, command line and MCP server. The first
+server runs `adj server`; every other one runs `adj agent`. There is no separate database, queue, proxy or cache
+to install, monitor or pay memory for.
+
+```
+ people ── browser ─┐                       ┌─ edge :80 :443   route → wake → forward
+ agents ── MCP ─────┤   control plane       │
+ scripts ─ adj ─────┼─► one action registry ─► desired state ──► node agent ──► Docker
+ github ── webhook ─┘   SQLite, in memory   │      (local or over one outbound WebSocket per server)
+                                            └─ gate :7443      pinned mutual TLS between servers
+```
+
+## Desired state, not commands
+
+The control plane never tells a server to "start a container". It sends each node the full list of what should run
+there (`NodeSpec` in `Contracts/Wire.cs`), and the node works towards it (`Node/Reconciler.cs`). The node wakes up on
+Docker events and on new specs, with a slow sweep every minute as a safety net.
+
+What follows from that:
+
+- The control plane can restart, upgrade or be gone for a day. Apps keep serving, sleeping, waking and restarting.
+- A crashed container, a deleted container and a rebooted server are the same case: the state differs, so fix it.
+- A message lost on the way does not matter, because the next one says everything again.
+
+## A release
+
+`queued → building → rolling → live`, each step written to the database before the work starts (`Server/Deployer.cs`).
+
+1. **Build.** On the node that will run it, one at a time and at low priority. A Dockerfile is used if there is one;
+   otherwise `Node/Detect.cs` recognises the project and writes one. Static output needs no container at all.
+   For a ready-made image this step only asks the registry which exact image the tag means today. The release is
+   pinned to that digest, so `latest` really updates and a rollback really goes back.
+2. **Roll.** The node starts the new container beside the old one, checks its health over the network (nothing has to be
+   installed in the image), switches traffic, lets open requests finish, then stops the old one. A service with volumes
+   or a fixed host port cannot run twice, so there the old one stops first.
+3. **Fail safely.** If the new one never becomes healthy the old one simply stays, and the last output of the failed one
+   is attached to the release.
+
+## The edge
+
+Every node answers on 80 and 443 for every service, so DNS can point at any of them or all of them
+(`Edge/Edge.cs`, built on YARP). Requests for a service on another node go through the gate. Order of work for one
+request: ACME challenge, route, HTTPS redirect, visitor limit, password, redirect, then static file, local container or
+other node.
+
+- **Sleep.** A service that nobody visits is stopped after a while and costs no memory. The first request is held, the
+  container is started, and the request goes through. The same works between services: a neighbour that calls a sleeping
+  one wakes it. Databases are never put to sleep.
+- **Static sites** are unpacked files, sent with `sendfile` and precompressed variants.
+- **Retries** happen only when no connection was made, so a request is never sent twice.
+- **Certificates** come from Let's Encrypt over HTTP-01 (`Server/Acme.cs`) and are handed to every node.
+
+## Between servers
+
+`Edge/Gate.cs`. Each server has one self-signed certificate. The control plane tells every server the fingerprints of
+the others, and both ends check them, so there is no VPN, no shared secret and no certificate authority to run. Agents
+dial out to the control plane, which means a server behind NAT works and no SSH port has to be open.
+
+## State
+
+A fleet's whole state is a few hundred small documents. They live in memory and are written through to SQLite
+(`Core/Store.cs`), so reads cost a dictionary lookup. Measurements are packed into binary blobs and rolled up from
+raw to one minute to fifteen minutes; a year of one service takes under a megabyte.
+
+Secrets are sealed with AES-256-GCM. The key is a file next to the database, never inside it.
+
+## Doing little
+
+| Instead of | Adjutant |
+|---|---|
+| polling Docker | listens to its events |
+| sampling everything every few seconds | samples every 15 s, and every 2 s only while someone is looking |
+| running `docker stats` or cAdvisor | reads cgroup files directly |
+| one container per static site | serves files from the edge |
+| keeping idle apps in memory | stops them and wakes them on demand |
+| a JIT and reflection | compiled ahead of time to one native binary |
+| animating the interface all the time | draws a frame only when something moved, and none in a hidden tab |
+
+## One registry for people and agents
+
+`Server/Actions*.cs` holds every action once: name, risk, description and argument types. The interface, `POST /api/{action}`,
+`adj <action>`, the MCP tools, `/openapi.json` and the assistant are all generated from it, so an agent can do exactly
+what a person can, within its limits.
+
+- **Risk** is `read`, `write` or `destructive`. A token has a ceiling, and may be tied to one project.
+- **Above the ceiling** a call is not refused but becomes a question. A person sees the exact arguments (secrets masked) and
+  allows or refuses. Agents cannot decide approvals, not even with a full token.
+- **Everything is recorded** with who did it. Credentials never enter that record.
+- **MCP** offers the dozen tools an agent needs every day plus two that find and run everything else, so connecting
+  costs about 3,000 tokens instead of one schema for each of the 60 actions.
+
+## The assistant
+
+Most of what people say to a control room is one of a few dozen sentences. Those are understood on the server by plain
+rules (`Assist/Assistant.cs`), in milliseconds and for free. Only what the rules do not understand goes to Claude, if a
+key was added, with the same action registry as tools and a monthly token limit. Log output and other text written by
+apps is marked as untrusted; after reading any, the model may still look around, but whatever it wants to change becomes a
+proposal for you to confirm.
+
+## When things break
+
+| What | Happens |
+|---|---|
+| A container crashes or runs out of memory | Restarted with growing pauses. An incident says why, with its last output |
+| The control plane stops | Everything keeps running and serving. No releases or alerts until it is back |
+| A server falls silent | After 90 seconds its services start elsewhere. Those with data stay put, because the data cannot follow |
+| Every server falls silent at once | Probably the control plane's own network, so it waits ten minutes before moving anything |
+| A registry is down | Images already on the server are used |
+| The first server is lost | `adj recover` rebuilds it from object storage, see below |
+
+### Rebuilding a lost control plane
+
+Connect object storage, then run `sudo adj recovery-key` once and keep what it prints in a password manager. Every night
+the state, the uploaded sources and the database backups are copied away. On a new server:
+
+```sh
+sudo adj recover --endpoint https://… --bucket … --access-key …   # asks for the secret key and the recovery key
+sudo adj rehome https://NEW-ADDRESS:7700                           # on each other server, if there is no domain name
+```
+
+It takes over the identity the other servers trust, builds again what was built on the lost machine, and restores each
+database from its latest backup. Services whose only copy of data was on the lost machine are listed, not hidden.
+
+## Security model
+
+- The control plane has root on every server, through Docker. Treat its password and `master.key` accordingly.
+- Apps are kept apart by one network per project, fewer capabilities than Docker's default, and memory and process limits. That is container
+  isolation, not virtual machines: do not host strangers' code.
+- Backups in object storage are compressed, not encrypted. Secrets inside the state are. Use a private bucket.
+- Visitor limits and logs see the address that connects. Behind a CDN that is the CDN's.
+
+## Finding your way around
+
+| Path | What |
+|---|---|
+| `src/Adjutant/Contracts` | documents and messages, the vocabulary of everything else |
+| `src/Adjutant/Core` | store, encryption, S3, JSON |
+| `src/Adjutant/Node` | what runs on every server: reconciler, builder, Docker client, sampler |
+| `src/Adjutant/Edge` | proxy, static sites, certificates, limits, gate |
+| `src/Adjutant/Server` | what runs on the first server: actions, releases, scheduling, clouds, recovery |
+| `src/Adjutant/Assist` | assistant, advisor, briefing, MCP |
+| `src/Adjutant/Http` | panel, sign-in, live updates, webhooks |
+| `web` | the control room (SolidJS); `web/src/simulator.ts` is a whole fake fleet for the demo |
+| `tests/e2e` | tests against a real control plane and a real Docker |
+| `docs/REFERENCE.md` | what we learned from reading Dokploy and Coolify |
