@@ -25,7 +25,10 @@ const next = async (what: string, has: string) => { const m = await until(what, 
 const data = (m: any, label: string) => m.reply_markup.inline_keyboard.flat().find((b: any) => b.text.includes(label))?.callback_data;
 const said = async (text: string, has: string) => { write(text); return next(text, has); };
 
-beforeAll(async () => { await call("service.create", { name: "bell", project: "tg", image: "traefik/whoami:latest", port: 80 }); }, T);
+beforeAll(async () => {
+  for (const a of (await call("approval.list")).data) await call("approval.decide", { id: a.id, approve: false }); // left by other suites; a "yes" in the chat would mean them
+  await call("service.create", { name: "bell", project: "tg", image: "traefik/whoami:latest", port: 80 });
+}, T);
 afterAll(async () => { for (const c of (await call("settings.get")).data.channels) await call("channel.remove", { id: c.id }); await call("service.delete", { service: "tg/bell", deleteData: true }); api.stop(true); }, T);
 
 test("a chat is connected by the person who was shown the code, and by nobody else", async () => {
