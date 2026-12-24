@@ -86,14 +86,31 @@ public sealed class Reconciler(Docker docker, Runtimes runtimes, string dataDir,
         {
             foreach (var orphan in containers.Where(g => !wanted.ContainsKey(g.Key)))
             {
-                foreach (var c in orphan) { await docker.Stop(c.Id, 10, ct); await docker.Remove(c.Id, ct); }
-                runtimes.Drop(orphan.Key); _status.TryRemove(orphan.Key, out _); _failed.TryRemove(orphan.Key, out _);
-                Files.DeleteTree(Path.Combine(dataDir, "sites", orphan.Key));
-                Log.Info("node", $"removed {orphan.Key}, no longer wanted here");
+                jobs.Add(Leave(orphan.Key, [.. orphan], ct));
             }
-            foreach (var rt in runtimes.All.Where(r => !wanted.ContainsKey(r.Id)).ToList()) { runtimes.Drop(rt.Id); _status.TryRemove(rt.Id, out _); Files.DeleteTree(Path.Combine(dataDir, "sites", rt.Id)); }
+            foreach (var rt in runtimes.All.Where(r => !wanted.ContainsKey(r.Id) && !containers.Contains(r.Id)).ToList()) { runtimes.Drop(rt.Id); _status.TryRemove(rt.Id, out _); Files.DeleteTree(Path.Combine(dataDir, "sites", rt.Id)); }
         }
         _ = Task.WhenAll(jobs).ContinueWith(_ => StatusChanged?.Invoke(), TaskScheduler.Default);
+    }
+
+    /// <summary>Lets a service go that is no longer wanted here, after its last requests.</summary>
+    private async Task Leave(string id, DkContainer[] containers, CancellationToken ct)
+    {
+        var gate = _locks.GetOrAdd(id, _ => new(1, 1));
+        if (!await gate.WaitAsync(0, ct)) { await gate.WaitAsync(ct); gate.Release(); Kick(); return; }
+        try
+        {
+            if (Spec.Workloads.Any(w => w.ServiceId == id)) return;
+            var rt = runtimes.For(id);
+            var before = rt.Endpoints;
+            rt.Endpoints = [];
+            await Task.WhenAll(containers.Select(c => Retire(before, c, ct)));
+            runtimes.Drop(id); _status.TryRemove(id, out _); _failed.TryRemove(id, out _);
+            Files.DeleteTree(Path.Combine(dataDir, "sites", id));
+            Log.Info("node", $"removed {containers[0].Labels.GetValueOrDefault("adj.name", id)}, no longer wanted here");
+        }
+        catch (Exception e) when (e is DockerException or HttpRequestException) { Log.Warn("node", $"could not remove {id} yet: {e.Message}"); }
+        finally { gate.Release(); }
     }
 
     private async Task Guarded(Workload w, CancellationToken ct)
@@ -291,7 +308,7 @@ public sealed class Reconciler(Docker docker, Runtimes runtimes, string dataDir,
         using var empty = JsonDocument.Parse("{}");
         var obj = empty.RootElement.Clone();
         var env = new List<string>(w.Env);
-        if (w.Port is { } port && !env.Any(e => e.StartsWith("PORT=", StringComparison.Ordinal))) env.Add($"PORT={port}");
+        if (w.Port is > 0 and { } port && !env.Any(e => e.StartsWith("PORT=", StringComparison.Ordinal))) env.Add($"PORT={port}");
         var id = await docker.Create(name, new DkCreate
         {
             Image = w.Image,
@@ -383,7 +400,7 @@ public sealed class Reconciler(Docker docker, Runtimes runtimes, string dataDir,
 
     private static int? PortOf(Workload w, DkInspect? c)
     {
-        if (w.Port is { } p) return p;
+        if (w.Port is { } p) return p > 0 ? p : null; // 0: it listens nowhere, whatever its image says
         return c?.Config?.ExposedPorts?.Keys.Where(k => k.EndsWith("/tcp", StringComparison.Ordinal)).Select(k => int.Parse(k.Split('/')[0])).Order().Cast<int?>().FirstOrDefault();
     }
 
@@ -413,7 +430,7 @@ public sealed class Reconciler(Docker docker, Runtimes runtimes, string dataDir,
     private async Task Retire(Backend[] before, DkContainer c, CancellationToken ct)
     {
         if (before.FirstOrDefault(e => e.ContainerId == c.Id) is { } ep)
-            for (var i = 0; Volatile.Read(ref ep.InFlight) > 0 && i < 100; i++) await Task.Delay(100, ct);
+            for (var i = 0; ep.Busy && i < 100; i++) await Task.Delay(100, ct);
         if (c.State == "running") await docker.Stop(c.Id, 30, ct);
         await docker.Remove(c.Id, ct);
     }

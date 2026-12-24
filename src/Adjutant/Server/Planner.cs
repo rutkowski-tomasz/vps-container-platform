@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text.RegularExpressions;
 
 namespace Adjutant.Server;
@@ -31,6 +32,7 @@ public sealed partial class Planner(Store store, Vault vault, Hub hub)
                     var spec = SpecFor(node);
                     var body = J.Write(spec, J.Wire.NodeSpec);
                     if (_sent.GetValueOrDefault(node) == body) continue;
+                    foreach (var r in spec.Routes) if (r.ServiceId is { } id) _answering[id] = string.Join(' ', r.Nodes);
                     if (hub.Send(node, new Desired(spec with { Revision = Interlocked.Increment(ref _revision) }))) _sent[node] = body;
                 }
                 catch (Exception e) { Log.Error("planner", $"no spec for {node}", e); }
@@ -45,8 +47,9 @@ public sealed partial class Planner(Store store, Vault vault, Hub hub)
         var workloads = new List<Workload>();
         foreach (var s in store.Services.All.OrderBy(s => s.Id, StringComparer.Ordinal))
         {
-            var replicas = s.Placement.Count(n => n == nodeId);
-            if (replicas == 0 || s.ActiveDeployment is null || store.Deployments.Find(s.ActiveDeployment) is not { } dep) continue;
+            var stay = s.Leaving.FirstOrDefault(l => l.Node == nodeId);
+            var replicas = stay?.Replicas ?? s.Placement.Count(n => n == nodeId);
+            if (replicas == 0 || (stay?.Deployment ?? s.ActiveDeployment) is not { } release || store.Deployments.Find(release) is not { } dep) continue;
             workloads.Add(Render(s, dep, nodeId, replicas, gates));
         }
         // Databases stay reachable for people on this node's tooling even when nobody references them yet.
@@ -68,9 +71,72 @@ public sealed partial class Planner(Store store, Vault vault, Hub hub)
         var routes = new List<Route>();
         foreach (var s in store.Services.All.OrderBy(s => s.Id, StringComparer.Ordinal))
             foreach (var d in s.Domains)
-                routes.Add(new Route { Host = d.Host, PathPrefix = d.PathPrefix, ServiceId = s.Id, Port = d.Port, ComposeService = d.ComposeService, RedirectTo = d.RedirectTo, BasicAuth = d.BasicAuth, RateLimit = d.RateLimit, Nodes = [.. s.Placement.Distinct()] });
+                routes.Add(new Route { Host = d.Host, PathPrefix = d.PathPrefix, ServiceId = s.Id, Port = d.Port, ComposeService = d.ComposeService, RedirectTo = d.RedirectTo, BasicAuth = d.BasicAuth, RateLimit = d.RateLimit, Nodes = Answering(s) });
         foreach (var host in PanelHosts(settings)) routes.Add(new Route { Host = host, Panel = true, Nodes = [LocalNode] });
         return routes;
+    }
+
+    // ── Moving between nodes ────────────────────────────────────────────────
+
+    private readonly ConcurrentDictionary<string, string> _answering = new();
+
+    /// <summary>
+    /// The nodes that can answer for a service right now. A copy that is still starting gets no traffic while another
+    /// one serves; when nobody reports anything yet, everybody who should have it is as good a guess as any.
+    /// </summary>
+    public IReadOnlyList<string> Answering(Service s)
+    {
+        var serving = hub.StatusOf(s.Id).Where(x => x.Status.Serving is not null).Select(x => x.Node).ToHashSet();
+        bool Reachable(string node) => store.Nodes.Find(node) is { Status: not NodeStatus.Offline };
+        List<string> now = [.. s.Placement.Distinct().Where(n => serving.Contains(n) && Reachable(n)), .. s.Leaving.Where(l => !l.Retiring && serving.Contains(l.Node) && Reachable(l.Node)).Select(l => l.Node)];
+        return now.Count > 0 ? now : [.. s.Placement.Distinct()];
+    }
+
+    /// <summary>The service with new places for its replicas. Copies that serve elsewhere stay until <see cref="Observed"/> lets them go.</summary>
+    public Service Moved(Service s, IReadOnlyList<string> to)
+    {
+        if (!Fleet.Movable(s)) return s with { Placement = to, Leaving = [] };
+        var serving = hub.StatusOf(s.Id).Where(x => x.Status.Serving is not null && hub.IsConnected(x.Node) && !to.Contains(x.Node)).ToDictionary(x => x.Node, x => x.Status.Serving!);
+        return s with
+        {
+            Placement = to,
+            Leaving = [.. s.Leaving.Where(l => !to.Contains(l.Node)), .. s.Placement.Distinct().Where(n => serving.ContainsKey(n) && s.Leaving.All(l => l.Node != n)).Select(n => new Stay(n, serving[n], s.Placement.Count(p => p == n)))],
+        };
+    }
+
+    /// <summary>Follows what nodes report: traffic goes where a service answers, and copies left behind go once all new ones serve.</summary>
+    public void Observed(string node, Observed o)
+    {
+        foreach (var id in o.Workloads.Select(w => w.ServiceId))
+        {
+            if (store.Services.Find(id) is not { } s) continue;
+            if (_answering.TryGetValue(id, out var told) && told != string.Join(' ', Answering(s))) Push();
+            if (s.Leaving.Count > 0) Release(s);
+        }
+    }
+
+    private void Release(Service s)
+    {
+        if (s.Leaving.Any(l => l.Retiring)) { Later(s.Id); return; }
+        var there = hub.StatusOf(s.Id).Where(x => x.Status.Serving == s.ActiveDeployment && x.Status.State is RunState.Running or RunState.Asleep).Select(x => x.Node).ToHashSet();
+        if (!s.Stopped && !s.Placement.All(there.Contains)) return;
+        // First every edge learns to go elsewhere, a moment later the old copies stop.
+        store.Services.Edit(s.Id, x => x with { Leaving = [.. x.Leaving.Select(l => l with { Retiring = true })] });
+        PushNow();
+        Later(s.Id);
+    }
+
+    private readonly ConcurrentDictionary<string, bool> _releasing = new();
+
+    private void Later(string id)
+    {
+        if (!_releasing.TryAdd(id, true)) return;
+        _ = Task.Delay(2000).ContinueWith(_ =>
+        {
+            _releasing.TryRemove(id, out var _);
+            store.Services.Edit(id, x => x with { Leaving = [.. x.Leaving.Where(l => !l.Retiring)] });
+            PushNow();
+        }, TaskScheduler.Default);
     }
 
     public IEnumerable<string> PanelHosts(Settings settings)
@@ -134,7 +200,8 @@ public sealed partial class Planner(Store store, Vault vault, Hub hub)
             else
             {
                 host = "host.adj.internal"; via = target.LinkPort;
-                var where = target.Placement.Contains(nodeId) ? nodeId : target.Placement.FirstOrDefault();
+                var answering = Answering(target);
+                var where = answering.Contains(nodeId) ? nodeId : answering.FirstOrDefault();
                 if (where is not null) gates[target.LinkPort] = new TcpGate(target.Id, where, target.LinkPort, port);
             }
             string Env(string k) => target.Env.FirstOrDefault(e => e.Key == k) is { } e ? Resolve(target, vault.Unseal(e.Value), nodeId, gates, depth + 1) : "";

@@ -71,6 +71,7 @@ public sealed class Control : IAsyncDisposable
         Hub.OnMetrics += Metrics.Ingest;
         Hub.Connected += node => { Planner.Forget(node); Planner.PushNow(); Hub.Send(node, new Cadence(Pace)); };
         Hub.Disconnected += n => Fleet.Lost(n, _stop.Token);
+        Hub.OnObserved += Planner.Observed;
         Fleet.Said += (verb, text) => Say(Actor.System, verb, null, text);
         Deployer.Finished += d => { if (Store.Services.Find(d.ServiceId) is { } s && d.Status is DeployStatus.Live or DeployStatus.Failed) Say(d.By, d.Status == DeployStatus.Live ? "released" : "release failed", $"{s.Project}/{s.Name}", d.Status == DeployStatus.Live ? $"{s.Project}/{s.Name} release {d.Number} is live{(d.CommitMessage is null ? "." : ": " + Text.Clip(d.CommitMessage, 160))}" : $"{s.Project}/{s.Name} release {d.Number} failed: {Text.Clip(d.Error, 200)}"); };
         Deployer.Overcommitted += s => _ = Fleet.GrowFor(s);

@@ -74,7 +74,7 @@ public sealed class Hub(Store store)
     public (RunState State, int Running, string? Error, string? Logs, string? Serving) Summary(Service s)
     {
         if (s.Stopped) return (RunState.Stopped, 0, null, null, null);
-        var all = StatusOf(s.Id).Where(x => s.Placement.Contains(x.Node)).Select(x => x.Status).ToList();
+        var all = StatusOf(s.Id).Where(x => s.Placement.Contains(x.Node) || s.Leaving.Any(l => l.Node == x.Node)).Select(x => x.Status).ToList();
         if (all.Count == 0) return (RunState.Pending, 0, null, null, null);
         var running = all.Sum(x => x.Running);
         var bad = all.FirstOrDefault(x => x.State == RunState.Failed);

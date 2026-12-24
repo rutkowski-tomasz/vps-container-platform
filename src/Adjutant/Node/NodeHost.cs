@@ -54,16 +54,22 @@ public sealed class NodeHost : IAsyncDisposable
         Reconciler.Event += e => Out?.Invoke(e);
     }
 
-    public void AttachEdge(EdgeProxy edge) => Edge = edge;
+    /// <summary>Before the first request can arrive: what ran here last is what should be answered for, whoever is reachable.</summary>
+    public void AttachEdge(EdgeProxy edge) { Edge = edge; Reconciler.LoadCached(); Gate.Meet(Reconciler.Spec); edge.Load(Reconciler.Spec); }
+
+    /// <summary>The socket systemd keeps open for traffic between nodes, if it does.</summary>
+    public System.Net.Sockets.SafeSocketHandle? LinkSocket { get; set; }
+
+    /// <summary>Ends the process politely, which systemd answers by starting the new binary.</summary>
+    public Action Quit { get; set; } = () => Environment.Exit(0);
 
     public void Start()
     {
         var ct = _stop.Token;
-        Reconciler.LoadCached();
         Apply(Reconciler.Spec);
         _ = Supervise("reconciler", () => Reconciler.Run(ct), ct);
         _ = Supervise("sampler", () => SampleLoop(ct), ct);
-        if (_ports.Link > 0) _ = Supervise("gate", () => Gate.Listen(_ports.Link, ct), ct);
+        if (_ports.Link > 0) _ = Supervise("gate", () => Gate.Listen(_ports.Link, LinkSocket, ct), ct);
         _ = Supervise("housekeeping", () => HousekeepLoop(ct), ct);
     }
 
@@ -80,6 +86,7 @@ public sealed class NodeHost : IAsyncDisposable
 
     private void Apply(NodeSpec spec)
     {
+        Gate.Meet(spec);
         Edge?.Load(spec);
         _ = Task.Run(async () =>
         {
@@ -410,7 +417,7 @@ public sealed class NodeHost : IAsyncDisposable
             File.Copy(target, target + ".old", true);
             File.Move(tmp, target, true);
             Log.Info("node", "upgraded, restarting. systemd holds the ports meanwhile, so connections queue instead of failing");
-            Environment.Exit(0);
+            Quit();
         }
         catch (Exception e) { Log.Error("node", "upgrade failed, staying on the current version", e); File.Delete(tmp); }
     }

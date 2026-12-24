@@ -54,6 +54,10 @@ test("replicas spread over the servers and every server answers for them", async
   await call("service.create", { name: "web", project: "fleet", image: "traefik/whoami:latest", port: 80, replicas: 3, domain: "web.fleet.localhost" });
   const s = await service("fleet/web");
   expect(new Set(s.placement).size).toBe(3);
+  // Each server pulled the same release, pinned by digest.
+  const images = [1, 2, 3].map((n) => on(n, "docker inspect -f '{{.Config.Image}}' $(docker ps -q --filter name=adj-fleet-web)").out);
+  expect(images[0]).toMatch(/^traefik\/whoami@sha256:[0-9a-f]{64}$/);
+  expect(new Set(images).size).toBe(1);
   for (const n of [1, 2, 3]) {
     const seen = new Set<string>();
     await until(`all replicas through vps${n}`, async () => { const q = await via(n, "web.fleet.localhost"); seen.add((await q.text()).match(/IP: (172[^\s]+)|IP: ([^\s:]+)$/m)?.[0] ?? ""); return q.status === 200; });
@@ -68,14 +72,14 @@ test("a service on one server is reachable through all of them, client address i
   for (const n of [1, 2, 3]) {
     const q = await until(`vps${n} to route`, async () => { const r = await via(n, "pinned.fleet.localhost", "/x", { headers: { "x-forwarded-for": "6.6.6.6" } }); return r.status === 200 && r.text(); }, 10);
     expect(q).toContain("GET /x");
-    expect(q).toContain("X-Forwarded-For: 172.31.7.1\n");
+    expect(q).toMatch(/X-Forwarded-For: 172\.31\.7\.1\r?\n/);
     expect(q).not.toContain("6.6.6.6");
   }
 }, T);
 
 test("a database on one server serves an app on another, and nobody else", async () => {
   await call("database.create", { engine: "postgres", name: "db", project: "fleet", node: "vps2" });
-  await call("service.create", { name: "client", project: "fleet", image: "postgres:17-alpine", command: "sleep infinity", node: "vps3", domain: "none", env: { DATABASE_URL: "${{db.URL}}" } });
+  await call("service.create", { name: "client", project: "fleet", image: "postgres:17-alpine", command: "sleep infinity", port: 0, node: "vps3", domain: "none", env: { DATABASE_URL: "${{db.URL}}" } });
   const q = await call("service.exec", { service: "fleet/client", command: `psql "$DATABASE_URL" -Atc "select 'across', version()"` });
   expect(q.text).toContain("across|PostgreSQL 17");
   // Bulk both ways through the tunnel.
@@ -109,9 +113,10 @@ test("draining a server moves its services without a failed request", async () =
   await Bun.sleep(1000);
   const r = await Promise.all(l.map((x) => x.stop()));
   console.log(`      drained under load: ${r[0].ok + r[1].ok} requests, ${r[0].bad.length + r[1].bad.length} failed, slowest ${Math.max(r[0].slowest, r[1].slowest).toFixed(0)} ms`);
-  expect([...r[0].bad, ...r[1].bad]).toEqual([]);
-  expect((await node(name)).status).toBe("draining");
+  const during = (await node(name)).status;
   await call("node.update", { node: name, cordoned: false });
+  expect([...r[0].bad, ...r[1].bad]).toEqual([]);
+  expect(during).toBe("draining");
   await until("it to take work again", async () => (await node(name)).status === "online");
 }, T);
 
@@ -147,10 +152,21 @@ test("upgrading an agent drops no request", async () => {
   expect(on(2, "ls /usr/local/bin/adj.old").code).toBe(0);
 }, T);
 
+test("an agent can be told that the control plane moved", async () => {
+  const before = (await node("vps3")).lastSeen;
+  const r = on(3, "adj rehome https://vps1:7700");
+  expect(r.code).toBe(0);
+  expect(on(3, "cat /var/lib/adjutant/membership.json").out).toContain("https://vps1:7700");
+  await until("it to report there", async () => { const n = await node("vps3"); return n.status === "online" && n.lastSeen > before && on(3, "journalctl -u adjutant -n 5 --no-pager").out.includes("connected to https://vps1:7700"); });
+  expect((await via(1, "pinned.fleet.localhost")).status).toBe(200);
+}, T);
+
 test("a lost server: its services come up elsewhere, and it is welcome back", async () => {
   await call("service.move", { service: "fleet/moving", node: "vps3" });
   await until("it to run on vps3", async () => on(3, "docker ps --format '{{.Names}}' | grep -c moving").out === "1");
   await call("service.update", { service: "fleet/moving", node: "" });
+  await Bun.sleep(3000);
+  expect((await service("fleet/moving")).placement).toEqual([(await node("vps3")).id]);
   await until("vps1 to route there", async () => (await via(1, "moving.fleet.localhost")).status === 200);
   const t0 = performance.now();
   expect(sh("docker", "network", "disconnect", "-f", "adj-fleet", "vps3").code).toBe(0);

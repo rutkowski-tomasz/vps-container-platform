@@ -18,13 +18,17 @@ public static partial class Redaction
     [GeneratedRegex(@"(?im)([\w.-]*(?:secret|password|passwd|token|private|api_?key|access_?key|credential|_dsn|database_url|_key)[\w.-]*[""']?[ \t]*[:=][ \t]*)([""']?)([^\s""'$][^\r\n""']*)")]
     private static partial Regex Assignment();
 
+    /// <summary>Our own access tokens, wherever they show up.</summary>
+    [GeneratedRegex("adj_[0-9a-f]{40,}")]
+    private static partial Regex OwnToken();
+
     public static bool IsSecret(string name, string value) => (SecretName().IsMatch(name) || UrlPassword().IsMatch(value)) && !IsReference(value);
 
     /// <summary>${{db.URL}} points at a secret but holds none.</summary>
     private static bool IsReference(string value) => value.StartsWith("${{", StringComparison.Ordinal);
 
     /// <summary>Free text such as a compose file or an error message.</summary>
-    public static string Scrub(string text) => Assignment().Replace(UrlPassword().Replace(text, "$1" + Mask), "$1$2" + Mask);
+    public static string Scrub(string text) => Assignment().Replace(UrlPassword().Replace(OwnToken().Replace(text, "adj_" + Mask), "$1" + Mask), "$1$2" + Mask);
 
     /// <summary>The arguments of a call as they may appear on an approval card.</summary>
     public static string Arguments(JsonElement args)

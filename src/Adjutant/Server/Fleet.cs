@@ -103,7 +103,7 @@ public sealed class Fleet(Store store, Vault vault, Hub hub, Planner planner, Sc
     {
         if (s.Placement.Count == 0) return true;
         var to = scheduler.Place(s with { Node = null }, avoid);
-        store.Services.Edit(s.Id, x => x with { Placement = to.Nodes, Node = x.Node is not null && avoid.Contains(x.Node) ? null : x.Node });
+        store.Services.Edit(s.Id, x => planner.Moved(x, to.Nodes) with { Node = x.Node is not null && avoid.Contains(x.Node) ? null : x.Node });
         return !to.Overcommitted;
     }
 
@@ -129,8 +129,9 @@ public sealed class Fleet(Store store, Vault vault, Hub hub, Planner planner, Sc
         var node = store.Nodes.Get(nodeId);
         if (node.Local) throw new Refusal("This node runs the control plane, so it cannot be removed.", 409);
         var here = store.Services.All.Where(s => s.Placement.Contains(nodeId)).ToList();
+        if (!force && store.Services.All.FirstOrDefault(s => s.Leaving.Any(l => l.Node == nodeId)) is { } going) throw new Refusal($"{going.Project}/{going.Name} is still moving off {node.Name}. Try again in a moment.", 409);
         if (here.Count > 0 && !force) throw new Refusal($"{node.Name} still runs {string.Join(", ", here.Select(s => $"{s.Project}/{s.Name}"))}. Drain it first, or pass force=true to lose what cannot move.", 409);
-        foreach (var s in here) if (Movable(s) && store.Nodes.All.Any(n => n.Id != nodeId && Scheduler.Usable(n))) MoveOff(s, new HashSet<string> { nodeId }); else store.Services.Edit(s.Id, x => x with { Placement = [], ActiveDeployment = null });
+        foreach (var s in here) if (Movable(s) && store.Nodes.All.Any(n => n.Id != nodeId && Scheduler.Usable(n))) MoveOff(s, new HashSet<string> { nodeId }); else store.Services.Edit(s.Id, x => x with { Placement = [], Leaving = [], ActiveDeployment = null });
         planner.PushNow();
         if (node.ProviderId is { } pid)
         {
@@ -143,6 +144,7 @@ public sealed class Fleet(Store store, Vault vault, Hub hub, Planner planner, Sc
             catch { store.Nodes.Edit(nodeId, n => n with { Status = node.Status }); throw; }
         }
         store.Nodes.Remove(nodeId);
+        foreach (var s in store.Services.All.Where(s => s.Leaving.Any(l => l.Node == nodeId)).ToList()) store.Services.Edit(s.Id, x => x with { Leaving = [.. x.Leaving.Where(l => l.Node != nodeId)] });
         foreach (var kind in new[] { "offline", "disk", "memory", "cpu" }) watch.Close(kind, nodeId);
         metrics.Forget(nodeId);
         planner.PushNow();
@@ -172,6 +174,7 @@ public sealed class Fleet(Store store, Vault vault, Hub hub, Planner planner, Sc
         foreach (var n in store.Nodes.All.Where(n => n.Status is NodeStatus.Online or NodeStatus.Draining && !hub.IsConnected(n.Id) && now - Heard(n) > OfflineAfter).ToList())
         {
             store.Nodes.Edit(n.Id, x => x with { Status = NodeStatus.Offline });
+            planner.Push(); // nobody should be sent there
             watch.Open("offline", n.Id, Severity.Critical, $"{n.Name} is offline", $"Last heard from {Text.Ago(n.LastSeen ?? n.CreatedAt)}. Its containers may still be running; the control plane cannot see them.", null);
         }
         // Bring stateless services up elsewhere. Data-bound ones wait for their node. When every other server falls silent

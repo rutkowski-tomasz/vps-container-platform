@@ -117,7 +117,7 @@ public sealed class EdgeProxy(Runtimes runtimes, Reconciler reconciler, Gate gat
         try
         {
             var workload = reconciler.Spec.Workloads.FirstOrDefault(w => w.ServiceId == rt.Id);
-            if (workload is { Kind: ServiceKind.Static, Stopped: false } && rt.Serving is not null) await _sites.Serve(ctx, reconciler.SiteDir(rt.Id, workload.Site!), route.PathPrefix);
+            if (workload is { Kind: ServiceKind.Static, Stopped: false } && (rt.Serving is not null || await rt.Hold(TimeSpan.FromSeconds(10), ctx.RequestAborted, files: true))) await _sites.Serve(ctx, reconciler.SiteDir(rt.Id, workload.Site!), route.PathPrefix);
             else if (workload is not null) woke = await Local(ctx, rt, route);
             else await Remote(ctx, route);
         }
@@ -140,6 +140,7 @@ public sealed class EdgeProxy(Runtimes runtimes, Reconciler reconciler, Gate gat
             else if (!await rt.Hold(TimeSpan.FromSeconds(10), ctx.RequestAborted)) { await Unavailable(ctx, rt); return false; }
         }
         Backend? last = null;
+        var repeats = 0;
         var firstTry = Stopwatch.GetTimestamp();
         for (var attempt = 0; Stopwatch.GetElapsedTime(firstTry) < TimeSpan.FromSeconds(8); attempt++)
         {
@@ -151,9 +152,7 @@ public sealed class EdgeProxy(Runtimes runtimes, Reconciler reconciler, Gate gat
             try { error = await forwarder.SendAsync(ctx, ep.Prefix(route.Port), _local, Config, Transformer.Instance); }
             finally { Interlocked.Decrement(ref ep.InFlight); rt.Touch(); }
             if (error == ForwarderError.None) return woke;
-            // Only retry when the connection was never made: the request has not been seen by anyone yet.
-            var never = ctx.GetForwarderErrorFeature()?.Exception is HttpRequestException { HttpRequestError: HttpRequestError.ConnectionError };
-            if (!never || ctx.Response.HasStarted) return woke;
+            if (!MayRepeat(ctx, error, ref repeats)) return woke;
             Volatile.Write(ref ep.BadUntil, Stopwatch.GetTimestamp() + 5 * Stopwatch.Frequency);
             ctx.Response.Clear();
             // Every replica was tried: it is probably restarting after a crash, which takes about a second.
@@ -168,16 +167,31 @@ public sealed class EdgeProxy(Runtimes runtimes, Reconciler reconciler, Gate gat
         // Prefer a stable order per client so sessions tend to stay on one node.
         var candidates = route.Nodes.Where(n => n != _self && gate.Knows(n)).ToArray();
         var offset = candidates.Length == 0 ? 0 : (int)((uint)(ctx.Connection.RemoteIpAddress?.GetHashCode() ?? 0) % (uint)candidates.Length);
-        for (var i = 0; i < candidates.Length; i++)
+        var repeats = 0;
+        var start = Stopwatch.GetTimestamp();
+        for (var i = 0; candidates.Length > 0 && (i < candidates.Length || Stopwatch.GetElapsedTime(start) < TimeSpan.FromSeconds(5)); i++)
         {
             var node = candidates[(offset + i) % candidates.Length];
+            if (gate.Suspect(node) && candidates.Any(n => !gate.Suspect(n))) continue;
+            // Everybody was asked: the service is probably between two containers or two servers.
+            if (i >= candidates.Length) await Task.Delay(100, ctx.RequestAborted);
             var error = await forwarder.SendAsync(ctx, gate.Prefix(route.ServiceId!, route.ComposeService, route.Port), gate.Invoker(node), Config, Transformer.Instance);
-            if (error == ForwarderError.None) return;
-            var never = ctx.GetForwarderErrorFeature()?.Exception is HttpRequestException { HttpRequestError: HttpRequestError.ConnectionError };
-            if (!never || ctx.Response.HasStarted) return;
+            if (error == ForwarderError.None || !MayRepeat(ctx, error, ref repeats)) return;
             ctx.Response.Clear();
         }
         await Page(ctx, 503, "This service is not running yet", "No server is currently able to answer for it. Try again in a moment.", retry: true);
+    }
+
+    /// <summary>
+    /// A request nobody has seen yet can go to somebody else. One that was sent and then lost with its server can too,
+    /// once, but only when asking twice is harmless.
+    /// </summary>
+    private static bool MayRepeat(HttpContext ctx, ForwarderError error, ref int repeats)
+    {
+        if (ctx.Response.HasStarted || ctx.RequestAborted.IsCancellationRequested) return false;
+        if (ctx.GetForwarderErrorFeature()?.Exception is HttpRequestException { HttpRequestError: HttpRequestError.ConnectionError }) return true;
+        var m = ctx.Request.Method;
+        return error == ForwarderError.Request && (HttpMethods.IsGet(m) || HttpMethods.IsHead(m) || HttpMethods.IsOptions(m)) && ctx.Request.ContentLength is null or 0 && repeats++ == 0;
     }
 
     private static Task Unavailable(HttpContext ctx, ServiceRuntime rt) => rt.State switch

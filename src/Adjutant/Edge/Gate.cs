@@ -25,18 +25,27 @@ public sealed class Gate(Runtimes runtimes, Func<string, Task<bool>> wake, X509C
     public string Fingerprint { get; } = Certs.Fingerprint(identity);
     public bool Knows(string node) => _peers.ContainsKey(node);
 
+    // A server that does not answer costs one request the wait, not every request.
+    private readonly ConcurrentDictionary<string, long> _down = new();
+    public bool Suspect(string node) => _down.TryGetValue(node, out var until) && Stopwatch.GetTimestamp() < until;
+
     // HttpClient pools by host name, so every distinct target gets a small synthetic one.
     private readonly ConcurrentDictionary<(string Service, string? Group, int Port), string> _names = new();
     private readonly ConcurrentDictionary<string, (string Service, string? Group, int Port)> _targets = new();
     public string Prefix(string service, string? group, int? port) => "http://" + _names.GetOrAdd((service, group, port ?? 0), t => { var name = $"t{_targets.Count}-{Guid.NewGuid().ToString("n")[..6]}.gate"; _targets[name] = t; return name; });
 
-    public void Load(NodeSpec spec, string gateway)
+    /// <summary>Who the other servers are. Known before the first request is served, so that a restart does not turn it away.</summary>
+    public void Meet(NodeSpec spec)
     {
         _self = spec.NodeId;
         var before = _peers;
         _peers = spec.Peers.ToDictionary(p => p.NodeId);
         _pins = [.. spec.Peers.Select(p => p.Fingerprint)];
         foreach (var gone in before.Where(b => !_peers.TryGetValue(b.Key, out var now) || now != b.Value)) if (_invokers.TryRemove(gone.Key, out var i)) i.Dispose();
+    }
+
+    public void Load(NodeSpec spec, string gateway)
+    {
         if (gateway.Length > 0) lock (_open) Reopen(spec.Gates, IPAddress.Parse(gateway));
     }
 
@@ -57,9 +66,12 @@ public sealed class Gate(Runtimes runtimes, Func<string, Task<bool>> wake, X509C
     {
         if (!_peers.TryGetValue(node, out var peer)) throw new HttpRequestException(HttpRequestError.ConnectionError, $"unknown peer {node}");
         var tcp = new TcpClient { NoDelay = true };
+        if (_down.ContainsKey(node)) _down[node] = Stopwatch.GetTimestamp() + 5 * Stopwatch.Frequency; // this call is the probe
         try
         {
-            await tcp.ConnectAsync(peer.Address, peer.Port, ct).AsTask().WaitAsync(TimeSpan.FromSeconds(5), ct);
+            GiveUpSoon(tcp.Client);
+            await tcp.ConnectAsync(peer.Address, peer.Port, ct).AsTask().WaitAsync(TimeSpan.FromSeconds(2), ct);
+            _down.TryRemove(node, out _);
             var ssl = new SslStream(tcp.GetStream(), false, (_, cert, _, _) => cert is not null && Secrets.Same(Certs.Fingerprint(cert), peer.Fingerprint));
             await ssl.AuthenticateAsClientAsync(new SslClientAuthenticationOptions { TargetHost = "node", ClientCertificates = [identity] }, ct);
             await ssl.WriteAsync(Encoding.ASCII.GetBytes($"{service} {group ?? "-"} {port}\n"), ct);
@@ -70,38 +82,51 @@ public sealed class Gate(Runtimes runtimes, Func<string, Task<bool>> wake, X509C
         }
         catch (Exception e) when (e is SocketException or IOException or TimeoutException or System.Security.Authentication.AuthenticationException)
         {
+            if (!tcp.Connected) _down[node] = Stopwatch.GetTimestamp() + 5 * Stopwatch.Frequency;
             tcp.Dispose();
             throw new HttpRequestException(HttpRequestError.ConnectionError, $"peer {node}: {e.Message}", e);
         }
     }
 
-    // ── Incoming ────────────────────────────────────────────────────────────
-
-    public async Task Listen(int port, CancellationToken ct)
+    /// <summary>Notices within seconds that the other server vanished, instead of after the kernel's fifteen minutes.</summary>
+    private static void GiveUpSoon(Socket s)
     {
-        var listener = Socket.OSSupportsIPv6 ? new TcpListener(IPAddress.IPv6Any, port) { Server = { DualMode = true } } : new TcpListener(IPAddress.Any, port);
-        listener.Start(512);
-        try
-        {
-            while (!ct.IsCancellationRequested)
-            {
-                var client = await listener.AcceptTcpClientAsync(ct);
-                _ = Serve(client, ct);
-            }
-        }
-        catch (OperationCanceledException) { }
-        finally { listener.Stop(); }
+        s.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.KeepAlive, true);
+        s.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveTime, 10);
+        s.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveInterval, 3);
+        s.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveRetryCount, 3);
+        const int ipprotoTcp = 6, tcpUserTimeout = 18;
+        if (OperatingSystem.IsLinux()) s.SetRawSocketOption(ipprotoTcp, tcpUserTimeout, BitConverter.GetBytes(5000));
     }
 
-    private async Task Serve(TcpClient client, CancellationToken ct)
+    // ── Incoming ────────────────────────────────────────────────────────────
+
+    /// <param name="inherited">A listening socket systemd holds for us, so other nodes queue while this one restarts.</param>
+    public async Task Listen(int port, SafeSocketHandle? inherited, CancellationToken ct)
+    {
+        Socket listener;
+        if (inherited is not null) listener = new Socket(inherited);
+        else
+        {
+            listener = new Socket(SocketType.Stream, ProtocolType.Tcp); // both families where there are two
+            listener.Bind(new IPEndPoint(Socket.OSSupportsIPv6 ? IPAddress.IPv6Any : IPAddress.Any, port));
+            listener.Listen(512);
+        }
+        using (listener)
+            try { while (true) _ = Serve(await listener.AcceptAsync(ct), ct); }
+            catch (OperationCanceledException) { }
+    }
+
+    private async Task Serve(Socket client, CancellationToken ct)
     {
         using var _ = client;
         client.NoDelay = true;
+        GiveUpSoon(client);
         try
         {
             using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
             limit.CancelAfter(TimeSpan.FromSeconds(10));
-            await using var ssl = new SslStream(client.GetStream(), false, (_, cert, _, _) => cert is not null && _pins.Contains(Certs.Fingerprint(cert)));
+            await using var ssl = new SslStream(new NetworkStream(client), false, (_, cert, _, _) => cert is not null && _pins.Contains(Certs.Fingerprint(cert)));
             await ssl.AuthenticateAsServerAsync(new SslServerAuthenticationOptions { ServerCertificate = identity, ClientCertificateRequired = true }, limit.Token);
             var line = await Line(ssl, limit.Token);
             var p = line.Split(' ');
@@ -146,28 +171,32 @@ public sealed class Gate(Runtimes runtimes, Func<string, Task<bool>> wake, X509C
     /// <summary>Copies both ways. Counts as activity only while bytes move, so an idle pooled connection lets the service sleep.</summary>
     private static async Task Splice(ServiceRuntime? rt, Backend? ep, Stream a, Stream b, CancellationToken ct)
     {
+        // Bytes towards the service mean somebody waits for an answer; bytes back mean the answer has begun.
+        var asked = 0;
+        void Asked() { if (ep is not null && Interlocked.Exchange(ref asked, 1) == 0) Interlocked.Increment(ref ep.InFlight); }
+        void Answered() { if (ep is null) return; Volatile.Write(ref ep.LastByte, Stopwatch.GetTimestamp()); if (Interlocked.Exchange(ref asked, 0) == 1) Interlocked.Decrement(ref ep.InFlight); }
+
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        async Task Pump(Stream from, Stream to, Socket? half)
+        async Task Pump(Stream from, Stream to, Socket? half, Action moved)
         {
             var buf = System.Buffers.ArrayPool<byte>.Shared.Rent(32 * 1024);
             try
             {
                 int n;
-                while ((n = await from.ReadAsync(buf, stop.Token)) > 0) { rt?.Touch(); await to.WriteAsync(buf.AsMemory(0, n), stop.Token); await to.FlushAsync(stop.Token); }
+                while ((n = await from.ReadAsync(buf, stop.Token)) > 0) { rt?.Touch(); moved(); await to.WriteAsync(buf.AsMemory(0, n), stop.Token); await to.FlushAsync(stop.Token); }
                 half?.Shutdown(SocketShutdown.Send);
             }
             finally { System.Buffers.ArrayPool<byte>.Shared.Return(buf); }
         }
         try
         {
-            var up = Pump(a, b, (b as NetworkStream)?.Socket);
-            var down = Pump(b, a, (a as NetworkStream)?.Socket);
+            var up = Pump(a, b, (b as NetworkStream)?.Socket, Asked);
+            var down = Pump(b, a, (a as NetworkStream)?.Socket, Answered);
             // When the service closes, we are done; when the client half-closes, let the answer finish.
             await Task.WhenAny(down, Task.WhenAll(up, down));
             if (a is SslStream s) await s.ShutdownAsync();
         }
-        finally { stop.Cancel(); }
-        _ = ep;
+        finally { stop.Cancel(); Answered(); }
     }
 
     // ── Local gates for containers ──────────────────────────────────────────

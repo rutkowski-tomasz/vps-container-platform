@@ -17,11 +17,14 @@ public static class Ids
         return $"{prefix}_{chars}";
     }
 
+    private const string Accented = "ąáàâãäåćčçďđęéèêëěíìîïłńñňóòôõöøřśšşťúùûüůýÿźżž", Plain = "aaaaaaacccddeeeeeeiiiilnnnoooooorssstuuuuuyyzzz";
+
     public static string Slug(string text, int max = 40)
     {
         var sb = new StringBuilder(text.Length);
-        foreach (var c in text.Trim().ToLowerInvariant())
+        foreach (var raw in text.Trim().ToLowerInvariant())
         {
+            var c = raw > 127 && Accented.IndexOf(raw) is var i and >= 0 ? Plain[i] : raw;
             if (char.IsAsciiLetterOrDigit(c)) sb.Append(c);
             else if (sb.Length > 0 && sb[^1] != '-') sb.Append('-');
         }

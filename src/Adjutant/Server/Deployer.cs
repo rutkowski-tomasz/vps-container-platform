@@ -164,15 +164,14 @@ public sealed class Deployer
         d = d with { Image = b.Image, Site = b.Site, DetectedPort = b.Port };
         // A repository can turn out to be a static site, or stop being one.
         var kind = b.Site is not null ? ServiceKind.Static : s.Kind == ServiceKind.Static ? ServiceKind.App : s.Kind;
-        if (kind != s.Kind) s = _store.Services.Edit(s.Id, x => x with { Kind = kind, Placement = [] })!;
-        lock (_gate) Roll(d, s, _scheduler.Place(s).Nodes);
+        lock (_gate) Roll(d, s with { Kind = kind }, _scheduler.Place(kind == s.Kind ? s : s with { Kind = kind, Placement = [] }).Nodes);
     }
 
     private void Roll(Deployment d, Service s, IReadOnlyList<string> nodes)
     {
         d = _store.Deployments.Put(d with { Status = DeployStatus.Rolling, StartedAt = d.StartedAt ?? DateTimeOffset.UtcNow });
         AppendLog(d.Id, $"Rolling out to {string.Join(", ", nodes.Distinct().Select(n => _store.Nodes.Find(n)?.Name ?? n))}");
-        _store.Services.Edit(s.Id, x => x with { ActiveDeployment = d.Id, Placement = nodes, Stopped = false });
+        _store.Services.Edit(s.Id, x => _planner.Moved(x, nodes) with { Kind = s.Kind, ActiveDeployment = d.Id, Stopped = false });
         _planner.Push();
         var limit = TimeSpan.FromSeconds(s.Health.GraceSeconds) + TimeSpan.FromMinutes(20); // pulls can be slow
         _ = Task.Delay(limit).ContinueWith(_ =>

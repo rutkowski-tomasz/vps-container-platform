@@ -109,6 +109,9 @@ public sealed record PreviewPolicy
     public int TtlHours { get; set; } = 72;
 }
 
+/// <param name="Retiring">No longer routed to; about to be stopped.</param>
+public sealed record Stay(string Node, string Deployment, int Replicas, bool Retiring = false);
+
 public sealed record Service
 {
     public required string Id { get; init; }
@@ -142,6 +145,8 @@ public sealed record Service
     public string? Node { get; init; }
     /// <summary>Nodes currently holding replicas, chosen by the scheduler.</summary>
     public IReadOnlyList<string> Placement { get; set; } = [];
+    /// <summary>Copies on nodes the service is moving away from. They serve until the new ones do.</summary>
+    public IReadOnlyList<Stay> Leaving { get; set; } = [];
 
     public string? ActiveDeployment { get; init; }
     public string? PreviewOf { get; init; }
