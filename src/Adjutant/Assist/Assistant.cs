@@ -144,10 +144,10 @@ public sealed class Assistant
             (R(@"^restore\b"), x => WithService(x, (y, s) => Do(y, "backup.restore", Ref(s), $"restore the latest backup of {s.Name}", null, "It replaces the data the service has now; a safety copy is made first."))),
             (R(@"^(add|connect|point|attach|assign|use|map)\b.*?(?<host>(\*\.)?([a-z0-9-]+\.)+[a-z]{2,})\b.*?\b(to|for|on|at)\b (?<rest>.+)$"), x => WithService(x with { Text = x["rest"] }, (y, s) => Do(y, "domain.add", Ref(s, ("host", x["host"])), $"add {x["host"]} to {s.Name}"))),
             (R(@"^(delete|remove|destroy|drop)\b"), x => WithService(x, (y, s) => Do(y, "service.delete", Ref(s), $"delete {s.Name}", null, s.Volumes.Count > 0 ? "Its volumes are kept." : null))),
-            (R(@"\b(save|cheaper|optimi[sz]e|optimi[sz]ation|waste|wasting|suggest|suggestions?|advice|recommend|recommendations?|improve)\b"), F(x => Advice())),
-            (R(@"\b(costs?|spend|spending|pay|paying|bill|expensive|money|budget)\b"), F(x => { var r = _c.Advisor.CostReport(); return new Answer(r.Text.Split('\n')[0]) { Go = "costs", Detail = r.Text }; })),
+            (R(@"\b(save|cheaper|optimi[sz]e|optimi[sz]ation|waste|wasting|suggest|suggestions?|advice|recommend|recommendations?|improve)\b"), F(x => Advice(x.Call))),
+            (R(@"\b(costs?|spend|spending|pay|paying|bill|expensive|money|budget)\b"), F(x => { if (!x.Call.SeesFleet()) return new Answer(Limited); var r = _c.Advisor.CostReport(); return new Answer(r.Text.Split('\n')[0]) { Go = "costs", Detail = r.Text }; })),
             (R(@"^(what|which|who|show|list)\b.*\b(memory|ram|cpu|processor|traffic|requests|busiest|biggest|heaviest|slowest)\b"), F(Top)),
-            (R(@"\b(what changed|what happened|what did|who (did|deployed|changed)|history|activity|recently|recent changes)\b"), F(x => { var l = _c.Store.RecentActivity(8); return new Answer(l.Count == 0 ? "Nothing has happened yet." : string.Join(" ", l.Take(3).Select(a => Sentence($"{Text.Ago(a.At)}, {Briefing.Lower(a.Text)}")))) { Go = "activity", Detail = string.Join("\n", l.Select(a => $"{Text.Ago(a.At)}  {a.By.Name}: {a.Text}")) }; })),
+            (R(@"\b(what changed|what happened|what did|who (did|deployed|changed)|history|activity|recently|recent changes)\b"), F(x => { var l = _c.Store.RecentActivity(x.Call.SeesFleet() ? 8 : 200).Where(x.Call.Sees).Take(8).ToList(); return new Answer(l.Count == 0 ? "Nothing has happened yet." : string.Join(" ", l.Take(3).Select(a => Sentence($"{Text.Ago(a.At)}, {Briefing.Lower(a.Text)}")))) { Go = "activity", Detail = string.Join("\n", l.Select(a => $"{Text.Ago(a.At)}  {a.By.Name}: {a.Text}")) }; })),
             (R(@"^(order|buy|provision|rent|get|add|create) (me )?(a |an |another )?(new )?(?<type>c[a-z]{2,3}\d{2})( (server|node|vps|machine))?( in (?<region>[a-z0-9-]+))?$"), Order),
             (R(@"^(add|join|connect|register|bring|new|get|attach) (me )?(a |an |another |new |my )*(server|node|vps|machine|box)\b"), Join),
             (R(@"^(?<verb>approve|allow|deny|reject|refuse)\b"), Decide),
@@ -186,6 +186,8 @@ public sealed class Assistant
         foreach (var (k, v) in more) o[k] = v;
         return o;
     }
+
+    private const string Limited = "This token only sees its own project, not the whole fleet.";
 
     private static List<Service> Services(Call call, string text) => Fuzzy.Find(text, call.Visible.Select(s => (s, s.Name, (string?)Name(s))));
 
@@ -371,8 +373,9 @@ public sealed class Assistant
         return null;
     }
 
-    private Answer Advice()
+    private Answer Advice(Call call)
     {
+        if (!call.SeesFleet()) return new Answer(Limited);
         var l = _c.Advisor.All();
         if (l.Count == 0) return new Answer("I have nothing to improve right now. Memory limits, idle services, disks and backups all look sensible.");
         var top = l[0];

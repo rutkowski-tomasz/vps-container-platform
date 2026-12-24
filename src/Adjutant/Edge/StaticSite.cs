@@ -11,7 +11,7 @@ public static class StaticSite
     private static readonly FrozenSet<string> Compressible = new[] { ".html", ".css", ".js", ".mjs", ".json", ".svg", ".xml", ".txt", ".wasm", ".map", ".webmanifest", ".ico", ".ttf" }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     public static void Precompress(string dir) =>
-        Parallel.ForEach(Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories), new ParallelOptions { MaxDegreeOfParallelism = 2 }, f =>
+        Parallel.ForEach(Directory.EnumerateFiles(dir, "*", new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint }), new ParallelOptions { MaxDegreeOfParallelism = 2 }, f =>
         {
             var info = new FileInfo(f);
             if (info.Length is < 512 or > 20_000_000 || !Compressible.Contains(info.Extension) || File.Exists(f + ".br")) return;
@@ -42,14 +42,16 @@ public sealed class StaticSites
     private static Index Build(string dir)
     {
         var files = new Dictionary<string, Entry>(StringComparer.Ordinal);
-        foreach (var f in Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories))
+        // Folders may be links to each other in a circle, so there is an end to it.
+        foreach (var name in Directory.EnumerateFiles(dir, "*", new EnumerationOptions { RecurseSubdirectories = true, MaxRecursionDepth = 30, AttributesToSkip = 0 }).Take(200_000))
         {
-            if (f.EndsWith(".br", StringComparison.Ordinal) && File.Exists(f[..^3])) continue;
+            var f = File.ResolveLinkTarget(name, false) is null ? name : Files.Real(name); // a link has a length of its own
+            if (f.EndsWith(".br", StringComparison.Ordinal) && File.Exists(f[..^3]) || !File.Exists(f)) continue;
             var info = new FileInfo(f);
             var br = new FileInfo(f + ".br");
             using var s = File.OpenRead(f);
             var tag = "\"" + Convert.ToHexStringLower(SHA256.HashData(s))[..20] + "\"";
-            files["/" + Path.GetRelativePath(dir, f).Replace('\\', '/')] = new Entry(f, info.Length, tag, StaticSite.TypeOf(f), Hashed(info.Name), br.Exists ? br.FullName : null, br.Exists ? br.Length : 0);
+            files["/" + Path.GetRelativePath(dir, name).Replace('\\', '/')] = new Entry(f, info.Length, tag, StaticSite.TypeOf(f), Hashed(info.Name), br.Exists ? br.FullName : null, br.Exists ? br.Length : 0);
         }
         return new Index(dir, files.ToFrozenDictionary(StringComparer.Ordinal));
     }

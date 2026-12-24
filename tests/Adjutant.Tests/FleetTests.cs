@@ -250,3 +250,18 @@ public class DeployerTests
         if (sent) Assert.Equal("t", f.C.Deployer.GitCredential(source)); else Assert.Throws<Refusal>(() => f.C.Deployer.GitCredential(source));
     }
 }
+
+public class AddressTests
+{
+    [Theory]
+    [InlineData("10.0.0.5", "203.0.113.9", "203.0.113.9")]       // behind provider NAT
+    [InlineData("172.31.4.5", "::ffff:203.0.113.9", "203.0.113.9")]
+    [InlineData("100.64.1.1", "203.0.113.9", "203.0.113.9")]
+    [InlineData("10.0.0.5", "10.0.0.1", "10.0.0.5")]             // one private network
+    [InlineData("203.0.113.5", "203.0.113.9", "203.0.113.5")]    // it knows better
+    [InlineData("", "203.0.113.9", "203.0.113.9")]
+    [InlineData("10.0.0.5", "2001:db8::1", "10.0.0.5")]
+    [InlineData("10.0.0.5", null, "10.0.0.5")]
+    public void A_node_is_known_by_the_address_others_can_reach(string claimed, string? seen, string used) =>
+        Assert.Equal(used, NodeLink.Address(claimed, seen is null ? null : System.Net.IPAddress.Parse(seen)));
+}

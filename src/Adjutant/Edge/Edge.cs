@@ -48,6 +48,9 @@ public sealed class EdgeProxy(Runtimes runtimes, Reconciler reconciler, Gate gat
             proxy.Headers.Remove("X-Forwarded-Proto");
             proxy.Headers.Remove("X-Forwarded-Host");
             proxy.Headers.Remove("X-Real-IP");
+            proxy.Headers.Remove("Forwarded"); // the same claims in the standard's spelling
+            proxy.Headers.Remove("X-Forwarded-Port");
+            proxy.Headers.Remove("X-Forwarded-Prefix");
             var ip = ctx.Connection.RemoteIpAddress is { } a ? (a.IsIPv4MappedToIPv6 ? a.MapToIPv4() : a).ToString() : "";
             proxy.Headers.TryAddWithoutValidation("X-Forwarded-For", ip);
             proxy.Headers.TryAddWithoutValidation("X-Real-IP", ip);

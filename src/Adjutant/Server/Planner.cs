@@ -179,6 +179,10 @@ public sealed partial class Planner(Store store, Vault vault, Hub hub)
     [GeneratedRegex(@"\$\{\{\s*(?:([a-z0-9-]+)/)?([a-z0-9-]+)\.([A-Za-z_][A-Za-z0-9_]*)\s*\}\}")]
     private static partial Regex Reference();
 
+    /// <summary>The projects a value refers to; null stands for "my own".</summary>
+    public static IEnumerable<string?> Mentions(string value) => Reference().Matches(value).Select(m => m.Groups[1].Success ? m.Groups[1].Value : null);
+
+
     /// <summary>
     /// ${{db.URL}}, ${{api.HOST}}, ${{shop/api.PORT}}, ${{db.POSTGRES_USER}}. Resolved per node: neighbours
     /// talk directly, anything remote or sleepy goes through a gate on this node. When a service moves, its

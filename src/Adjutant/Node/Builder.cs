@@ -68,7 +68,9 @@ public sealed class Builder(Docker docker, string dataDir, Func<string, string, 
                 }
                 else (commit, message) = await Clone(r, src, log, cts.Token);
 
-                var root = r.Path is { Length: > 0 } sub ? Files.Under(src, sub) : src;
+                var root = r.Path is { Length: > 0 } sub ? Files.Within(src, sub) : src;
+                // Docker only copies links, but we would read through them.
+                foreach (var x in Directory.Exists(root) ? new DirectoryInfo(root).GetFileSystemInfos() : []) if (x.LinkTarget is not null) Files.Within(src, Path.GetRelativePath(src, x.FullName));
                 if (!Directory.Exists(root)) throw new Refusal($"There is no folder '{r.Path}' in the source.");
                 var plan = Detect.Inspect(root, r.Build);
                 log($"Detected {plan.Name}");
@@ -76,7 +78,7 @@ public sealed class Builder(Docker docker, string dataDir, Func<string, string, 
                 if (plan is { Dockerfile: null, OutputDir: { } plain } && r.Build.Dockerfile is null && plan.Name == "Static files")
                 {
                     // Nothing to build, so no need to bother Docker.
-                    var files = Files.Under(root, plain);
+                    var files = Files.Within(root, plain);
                     foreach (var hidden in Directory.EnumerateFileSystemEntries(files, ".*").Where(f => Path.GetFileName(f) != ".well-known").ToList())
                         if (Directory.Exists(hidden)) Files.DeleteTree(hidden); else File.Delete(hidden);
                     return await Bundle(files);
@@ -84,7 +86,7 @@ public sealed class Builder(Docker docker, string dataDir, Func<string, string, 
 
                 var dockerfile = Path.Combine(work, "Dockerfile");
                 if (plan.Dockerfile is not null) File.WriteAllText(dockerfile, plan.Dockerfile);
-                else dockerfile = Files.Under(root, r.Build.Dockerfile ?? "Dockerfile");
+                else dockerfile = Files.Within(root, r.Build.Dockerfile ?? "Dockerfile");
                 if (!File.Exists(Path.Combine(root, ".dockerignore"))) File.WriteAllText(Path.Combine(root, ".dockerignore"), "node_modules\n.git\n.next\ndist\nbin\nobj\ntarget\n.env\n.env.*\n");
 
                 var isStatic = plan.OutputDir is not null;
@@ -104,7 +106,7 @@ public sealed class Builder(Docker docker, string dataDir, Func<string, string, 
 
                 if (isStatic)
                 {
-                    var from = plan.OutputDir == "/" ? dist : Files.Under(dist, plan.OutputDir!);
+                    var from = plan.OutputDir == "/" ? dist : Files.Within(dist, plan.OutputDir!);
                     if (!Directory.Exists(from) || !Directory.EnumerateFileSystemEntries(from).Any()) throw new Refusal("The build finished but produced no files. Check build.outputDir.");
                     return await Bundle(from);
                 }
@@ -112,6 +114,7 @@ public sealed class Builder(Docker docker, string dataDir, Func<string, string, 
                 async Task<BuildDone> Bundle(string from)
                 {
                     var bundle = Path.Combine(work, "site.tar.gz");
+                    if (Files.CutLinks(from) is > 0 and var cut) log($"Left out {Text.Plural(cut, "link")} to files outside the site");
                     await Archive.Pack(from, bundle, cts.Token);
                     log($"Site bundle is {Text.Bytes(new FileInfo(bundle).Length)}. The edge serves it without a container");
                     var id = $"site-{r.DeploymentId}";
@@ -179,7 +182,7 @@ public sealed class Builder(Docker docker, string dataDir, Func<string, string, 
         var fetch = r.Commit ?? (branch?.StartsWith("refs/", StringComparison.Ordinal) == true ? branch : null);
         if (fetch is not null)
         {
-            var f = await Proc.Run("git", ["fetch", "--quiet", "--depth", "1", "origin", fetch], TimeSpan.FromMinutes(5), into, env, ct: ct);
+            var f = await Proc.Run("git", ["fetch", "--quiet", "--depth", "1", "--", "origin", fetch], TimeSpan.FromMinutes(5), into, env, ct: ct);
             if (f.Ok) f = await Proc.Run("git", ["checkout", "--quiet", "FETCH_HEAD"], TimeSpan.FromMinutes(1), into, env, ct: ct);
             if (!f.Ok) throw new Refusal($"Could not check out {fetch}: {Text.Clip(f.Err.Trim(), 300)}");
         }

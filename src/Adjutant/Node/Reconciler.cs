@@ -490,6 +490,7 @@ public sealed class Reconciler(Docker docker, Runtimes runtimes, string dataDir,
             {
                 await fetchBlob(w.Site, tmp, ct);
                 await Archive.Unpack(tmp, staging, ct);
+                Files.CutLinks(staging);
                 Edge.StaticSite.Precompress(staging);
                 Directory.Move(staging, dir);
             }
@@ -506,8 +507,23 @@ public sealed class Reconciler(Docker docker, Runtimes runtimes, string dataDir,
     private string StackDir(string serviceId) => Path.Combine(dataDir, "stacks", serviceId);
     private static string StackName(string serviceId) => "adj-" + serviceId.Replace('_', '-');
 
+    /// <summary>Compose fills ${NAME} from its own environment first, so ours must not be there to be read.</summary>
+    internal static readonly IReadOnlyDictionary<string, string> Bare = Environment.GetEnvironmentVariables().Keys.Cast<string>()
+        .Where(k => k is not ("PATH" or "HOME" or "HTTP_PROXY" or "HTTPS_PROXY" or "NO_PROXY" or "http_proxy" or "https_proxy" or "no_proxy") && !k.StartsWith("DOCKER_", StringComparison.Ordinal)).ToDictionary(k => k, _ => "");
+
+    /// <summary>A stack may have a HOME or PATH variable of its own, and means that one.</summary>
+    internal static IReadOnlyDictionary<string, string> EnvironmentFor(string? stack)
+    {
+        if (stack is null) return Bare;
+        using var doc = System.Text.Json.JsonDocument.Parse(stack);
+        if (!doc.RootElement.TryGetProperty("env", out var env)) return Bare;
+        var all = new Dictionary<string, string>(Bare);
+        foreach (var p in env.EnumerateObject()) all[p.Name] = "";
+        return all;
+    }
+
     private async Task<Proc.Result> Compose(Workload w, IEnumerable<string> args, TimeSpan timeout, CancellationToken ct) =>
-        await Proc.Run("docker", ["compose", "-p", StackName(w.ServiceId), "-f", "compose.json", .. args], timeout, StackDir(w.ServiceId), ct: ct);
+        await Proc.Run("docker", ["compose", "-p", StackName(w.ServiceId), "-f", "compose.json", "--env-file", ".env", .. args], timeout, StackDir(w.ServiceId), EnvironmentFor(w.Compose), ct: ct);
 
     /// <summary>Compose prints warnings about every unset variable before the one line that matters.</summary>
     private static string Complaint(string output)

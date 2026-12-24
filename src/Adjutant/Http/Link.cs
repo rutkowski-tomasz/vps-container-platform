@@ -46,7 +46,7 @@ public sealed class NodeLink(Control c)
                 var m = JsonSerializer.Deserialize(text, J.Wire.LinkMessage);
                 if (m is Hello hello)
                 {
-                    c.Hub.Attach(node.Id, link, hello.Facts with { PublicIp = Address(hello.Facts.PublicIp, remote) });
+                    c.Hub.Attach(node.Id, link, hello.Facts.IpGiven ? hello.Facts : hello.Facts with { PublicIp = Address(hello.Facts.PublicIp, remote) });
                     attached = true;
                     pump = link.Pump(stop.Token);
                     c.DomainsChanged();
