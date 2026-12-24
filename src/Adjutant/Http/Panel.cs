@@ -186,6 +186,8 @@ public sealed class Panel(Control c)
     private async Task Hook(HttpContext ctx, string id)
     {
         if (!HttpMethods.IsPost(ctx.Request.Method)) throw new Refusal("Webhooks are sent with POST.", 405);
+        // Strangers can reach this. Nothing they send is kept in memory unless the address exists.
+        if (!_hooks.Expects(id)) { ctx.Response.StatusCode = 401; await ctx.Response.WriteAsync(Hooks.Mismatch); return; }
         Limit(ctx, 25 << 20);
         var ms = new MemoryStream();
         await ctx.Request.Body.CopyToAsync(ms, ctx.RequestAborted);

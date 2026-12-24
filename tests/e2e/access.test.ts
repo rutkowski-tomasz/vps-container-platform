@@ -75,6 +75,17 @@ test("MCP, both protocol eras", async () => {
   expect((await fetch(URL_ + "/mcp", { headers: auth })).status).toBe(405);
 }, T);
 
+test("a wrong or missing argument is said, never ignored", async () => {
+  expect((await fails(call("service.update", { service: "access/target", memory: 128 }))).message).toContain("no argument 'memory'");
+  expect((await fails(call("service.get", {}))).message).toContain("missing service");
+  const reader = await token({ name: "typo", scope: "read" }), before = (await call("approval.list")).data.length;
+  expect((await fails(call("service.stop", { servce: "access/target" }, { token: reader }))).status).toBe(400);
+  expect((await call("approval.list")).data.length).toBe(before); // no card for something that cannot run
+  const tool = async (params: object) => (await post("/mcp", { jsonrpc: "2.0", id: 1, method: "tools/call", params }, { authorization: `Bearer ${root}`, accept: "application/json, text/event-stream" })).json() as any;
+  expect((await tool({ name: "service_get", arguments: {} })).result.isError).toBe(true); // the agent reads this and tries again
+  expect((await tool({ name: 5 })).error.code).toBe(-32602);
+}, T);
+
 test("plain words", async () => {
   const ask = async (text: string, conversation?: string) => (await call("ask", { text, conversation })).data;
   expect((await ask("Hey Jarvis, what's up?")).speech.length).toBeGreaterThan(10);

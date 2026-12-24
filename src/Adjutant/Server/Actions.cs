@@ -45,7 +45,7 @@ public sealed record Call(Control C, Actor Actor, ApiToken? Token, CancellationT
     public bool MaySeeSecrets => Token is null || Token.Scope == Risk.Destructive;
 }
 
-public sealed record ActionDef(string Name, Risk Risk, string Description, JsonNode Schema, bool FleetWide, Func<Call, JsonElement, Task<Reply>> Run);
+public sealed record ActionDef(string Name, Risk Risk, string Description, JsonNode Schema, bool FleetWide, Func<Call, JsonElement, Task<Reply>> Run, Action<JsonElement> Check);
 
 /// <summary>
 /// The one list of things Adjutant can do. The web UI, HTTP API, CLI, MCP server and assistant are all thin
@@ -90,13 +90,12 @@ public sealed partial class Actions
     private void Add<T>(string name, Risk risk, string description, JsonTypeInfo<T> info, Func<Call, T, Task<Reply>> run, bool fleet = false)
     {
         var schema = Schema(info);
-        _all[name] = new ActionDef(name, risk, description, schema, fleet, async (call, json) =>
+        T Read(JsonElement json)
         {
-            T args;
-            try { args = json.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null ? JsonSerializer.Deserialize("{}", info)! : json.Deserialize(info)!; }
+            try { return json.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null ? JsonSerializer.Deserialize("{}", info)! : json.Deserialize(info)!; }
             catch (JsonException e) { throw new Refusal($"{name}: {Explain(e)} Expected: {Usage(_all![name])}"); }
-            return await run(call, args);
-        });
+        }
+        _all[name] = new ActionDef(name, risk, description, schema, fleet, (call, json) => run(call, Read(json)), json => Read(json));
     }
 
     private void Add<T>(string name, Risk risk, string description, JsonTypeInfo<T> info, Func<Call, T, Reply> run, bool fleet = false) => Add(name, risk, description, info, (c, a) => Task.FromResult(run(c, a)), fleet);
@@ -105,6 +104,8 @@ public sealed partial class Actions
     {
         var m = e.Message;
         if (m.Contains("missing required properties", StringComparison.Ordinal)) return "missing " + string.Join(", ", m.Split('\'').Where((_, i) => i % 2 == 1).Skip(1)) + ".";
+        // Ignoring a name nobody knows would report success for something that never happened.
+        if (m.Contains("could not be mapped", StringComparison.Ordinal)) return $"there is no argument '{m.Split('\'')[1]}'.";
         return e.Path is { Length: > 1 } ? $"'{e.Path[2..]}' has the wrong type." : "the arguments are not valid JSON.";
     }
 
@@ -133,6 +134,7 @@ public sealed partial class Actions
         if (def.Name == "approval.decide" && actor.Kind != ActorKind.Human) throw new Refusal("Only a person can decide this.", 403);
         if (token is not null && def.Risk > token.Scope)
         {
+            def.Check(args); // nobody should be asked to approve something that cannot run
             if (!token.AskAbove) throw new Refusal($"This token may only run {Text.Enum(token.Scope)} actions; {name} is {Text.Enum(def.Risk)}.", 403);
             return await Ask(def, args, actor, token, ct, patience, why);
         }

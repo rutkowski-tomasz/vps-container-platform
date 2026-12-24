@@ -60,7 +60,8 @@ public sealed class Mcp(Func<Toolbox> tools)
             case "ping": return new(200, Ok([]));
             case "tools/list": return new(200, Ok(new JsonObject { ["tools"] = tools().Tools("inputSchema") }, true));
             case "tools/call":
-                var name = p?["name"]?.GetValue<string>() ?? "";
+                if (p?["name"]?.GetValueKind() != JsonValueKind.String) return new(modern ? 400 : 200, Error(id, -32602, "params.name must be the name of a tool"));
+                var name = p["name"]!.GetValue<string>();
                 using (var args = JsonDocument.Parse(p?["arguments"]?.ToJsonString() ?? "{}"))
                 {
                     JsonObject result;
@@ -71,6 +72,7 @@ public sealed class Mcp(Func<Toolbox> tools)
                         result = new JsonObject { ["content"] = new JsonArray(new JsonObject { ["type"] = "text", ["text"] = Text.Clip(r.Text, 60_000) }) };
                         if (r.Failed) result["isError"] = true;
                     }
+                    catch (Exception e) when (e is not (Refusal or OperationCanceledException)) { Log.Error("mcp", name, e); result = new JsonObject { ["content"] = new JsonArray(new JsonObject { ["type"] = "text", ["text"] = "Something broke inside Adjutant. Its log has the details." }), ["isError"] = true }; }
                     catch (Refusal e) { result = new JsonObject { ["content"] = new JsonArray(new JsonObject { ["type"] = "text", ["text"] = e.Message }), ["isError"] = true }; }
                     return new(200, Ok(result));
                 }

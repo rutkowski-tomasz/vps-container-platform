@@ -8,10 +8,13 @@ namespace Adjutant;
 /// <summary>Git pushes and pull requests from GitHub, GitLab, Gitea/Forgejo and Bitbucket. The signature covers the raw body.</summary>
 public sealed class Hooks(Control c)
 {
+    public const string Mismatch = "The signature does not match.";
+    public bool Expects(string serviceId) => c.Store.Services.Find(serviceId) is { WebhookSecret.Length: > 0 };
+
     public (int Status, string Text) Receive(string serviceId, IHeaderDictionary headers, byte[] body)
     {
         // Unknown ids and bad signatures look the same from outside.
-        if (c.Store.Services.Find(serviceId) is not { } s || !Genuine(s.WebhookSecret, headers, body)) return (401, "The signature does not match.");
+        if (c.Store.Services.Find(serviceId) is not { } s || !Genuine(s.WebhookSecret, headers, body)) return (401, Mismatch);
         var kind = (headers["X-GitHub-Event"].FirstOrDefault() ?? headers["X-Gitea-Event"].FirstOrDefault() ?? headers["X-Gitlab-Event"].FirstOrDefault() ?? headers["X-Event-Key"].FirstOrDefault() ?? "push").ToLowerInvariant();
         if (kind == "ping") return (200, "Connected.");
         using var doc = JsonDocument.Parse(body);
