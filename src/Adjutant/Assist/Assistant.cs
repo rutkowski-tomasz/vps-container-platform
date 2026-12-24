@@ -353,7 +353,7 @@ public sealed class Assistant
     {
         var nodes = Fuzzy.Find(x["node"], _c.Store.Nodes.All.Select(n => (n, n.Name, (string?)null)));
         if (nodes.Count != 1) return Task.FromResult<Answer?>(null);
-        return WithService(x with { Text = x["rest"] }, (y, s) => Do(y, "service.move", Ref(s, ("node", nodes[0].Name)), $"move {s.Name} to {nodes[0].Name}", $"Moving {s.Name} to {nodes[0].Name}. It keeps serving while it moves."));
+        return WithService(x with { Text = x["rest"] }, (y, s) => Do(y, "service.move", Ref(s, ("node", nodes[0].Name)), $"move {s.Name} to {nodes[0].Name}", Fleet.Movable(s) ? $"Moving {s.Name} to {nodes[0].Name}. It keeps serving while it moves." : null));
     }
 
     private async Task<Answer?> Join(Ctx x)

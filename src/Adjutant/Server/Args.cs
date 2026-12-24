@@ -61,7 +61,8 @@ public sealed record DeployArgs(
     [property: Description("Return only when it is live or failed")] bool Wait = true);
 public sealed record RollbackArgs([property: Description("Service")] string Service, [property: Description("Release number to return to; default: the one before the current")] int? Release = null, bool Wait = true);
 public sealed record ScaleArgs([property: Description("Service")] string Service, [property: Description("Replicas, 1 to 20")] int Replicas);
-public sealed record MoveArgs([property: Description("Service")] string Service, [property: Description("Target node name")] string Node);
+public sealed record MoveArgs([property: Description("Service")] string Service, [property: Description("Target node name")] string Node, [property: Description("Return when it runs there. Only matters for services that keep data")] bool Wait = true);
+public sealed record DrainArgs([property: Description("Node name or id")] string Node, [property: Description("Also move databases, volumes and stacks. Each stands still while its files travel")] bool WithData = false);
 public sealed record DeleteServiceArgs([property: Description("Service")] string Service, [property: Description("Also delete its volumes. Cannot be undone")] bool DeleteData = false);
 public sealed record LogsArgs(
     [property: Description("Service")] string Service,
@@ -129,7 +130,7 @@ public sealed record RunActionArgs([property: Description("Action name from find
     Converters = [typeof(Camel<Risk>), typeof(Camel<Severity>)])]
 [JsonSerializable(typeof(NoArgs))] [JsonSerializable(typeof(ServiceArgs))] [JsonSerializable(typeof(NodeArgs))] [JsonSerializable(typeof(IdArgs))]
 [JsonSerializable(typeof(ListServicesArgs))] [JsonSerializable(typeof(CreateArgs))] [JsonSerializable(typeof(UpdateArgs))] [JsonSerializable(typeof(DeployArgs))]
-[JsonSerializable(typeof(RollbackArgs))] [JsonSerializable(typeof(ScaleArgs))] [JsonSerializable(typeof(MoveArgs))] [JsonSerializable(typeof(DeleteServiceArgs))]
+[JsonSerializable(typeof(RollbackArgs))] [JsonSerializable(typeof(ScaleArgs))] [JsonSerializable(typeof(MoveArgs))] [JsonSerializable(typeof(DrainArgs))] [JsonSerializable(typeof(DeleteServiceArgs))]
 [JsonSerializable(typeof(LogsArgs))] [JsonSerializable(typeof(TrafficArgs))] [JsonSerializable(typeof(MetricsArgs))] [JsonSerializable(typeof(ExecArgs))]
 [JsonSerializable(typeof(DomainArgs))] [JsonSerializable(typeof(ProjectArgs))] [JsonSerializable(typeof(DatabaseArgs))] [JsonSerializable(typeof(TemplateSearchArgs))]
 [JsonSerializable(typeof(TemplateDeployArgs))] [JsonSerializable(typeof(ComposeArgs))] [JsonSerializable(typeof(JobArgs))] [JsonSerializable(typeof(JobRefArgs))]

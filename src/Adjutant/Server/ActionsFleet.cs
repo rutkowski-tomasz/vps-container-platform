@@ -49,13 +49,17 @@ public sealed partial class Actions
             return $"Updated {name}.";
         }, fleet: true);
 
-        Add("node.drain", Risk.Destructive, "Move everything movable off a node, without downtime, before maintenance or removal", A.NodeArgs, (c, a) =>
+        Add("node.drain", Risk.Destructive, "Move everything off a node before maintenance or removal: what keeps no data without downtime, the rest only with withData=true", A.DrainArgs, (c, a) =>
         {
             var n = _c.FindNode(a.Node);
             var before = _c.Store.Services.All.Where(s => s.Placement.Contains(n.Id)).ToList();
             var (moved, stuck) = _c.Fleet.Drain(n.Id);
-            foreach (var s in before.Where(Fleet.Movable)) _c.EnsureImageBlob(_c.Store.Services.Find(s.Id)!, _c.Store.Services.Find(s.Id)!.Placement);
-            return $"Moving {Text.Plural(moved, "service")} off {n.Name}.{(stuck.Count > 0 ? $" Staying, because their data is there: {string.Join(", ", stuck.Select(s => $"{s.Project}/{s.Name}"))}." : "")}";
+            foreach (var s in before.Where(Fleet.Movable)) _ = _c.EnsureImageBlob(_c.Store.Services.Find(s.Id)!, _c.Store.Services.Find(s.Id)!.Placement);
+            if (stuck.Count == 0) return $"Moving {Text.Plural(moved, "service")} off {n.Name}.";
+            var names = string.Join(", ", stuck.Select(s => $"{s.Project}/{s.Name}"));
+            if (!a.WithData) return $"Moving {Text.Plural(moved, "service")} off {n.Name}. Staying, because their data is there: {names}. withData=true takes them along.";
+            _ = _c.Background(async ct => { await _c.Mover.MoveAll([.. stuck.Select(s => s.Id)], n.Id, c.Actor, ct); return ""; });
+            return $"Moving {Text.Plural(moved, "service")} off {n.Name}, then one after another with their data: {names}. Each stands still while its files travel. activity.list tells how it goes.";
         }, fleet: true);
 
         Add("node.remove", Risk.Destructive, "Remove a node. If Adjutant ordered it, the server is deleted at the provider and billing stops", A.RemoveNodeArgs, async (c, a) => { var n = _c.FindNode(a.Node); var warning = await _c.Fleet.Remove(n.Id, a.Force, c.Ct); return $"Removed {n.Name}.{(warning is null ? "" : " " + warning)}"; }, fleet: true);
@@ -125,7 +129,7 @@ public sealed partial class Actions
 
         Add("backup.run", Risk.Write, "Back up a database, or everything a service or stack has stored, now", A.ServiceArgs, async (c, a) => { var s = c.Service(a.Service); var r = await _c.Backup(s, true, c.Ct); return r.Ok ? new Reply($"Backed up {s.Project}/{s.Name}: {Text.Bytes(r.Bytes)} in {r.Seconds:0.#}s{(r.Still > 0 ? $" (it stood still for {Math.Max(0.1, r.Still):0.#}s of that)" : "")}, stored in {(r.Location!.StartsWith("s3:", StringComparison.Ordinal) ? "object storage" : "the control plane's disk")}.", J.Node(r, J.Wire.BackupRun), $"Backed up {s.Project}/{s.Name}, {Text.Bytes(r.Bytes)}.") : throw new Refusal("The backup failed: " + r.Error, 500); });
         Add("backup.list", Risk.Read, "Backups of a service", A.ServiceArgs, (c, a) => { var s = c.Service(a.Service); var l = _c.Store.Backups.All.Where(b => b.ServiceId == s.Id).OrderByDescending(b => b.At).ToList(); return new Reply(Text.Table(["id", "when", "size", "result"], l.Select(b => new[] { b.Id, Text.Ago(b.At), Text.Bytes(b.Bytes), b.Ok ? "ok" : Text.Clip(b.Error, 80) })), J.Array(l, J.Wire.BackupRun)); });
-        Add("backup.restore", Risk.Destructive, "Overwrite a service's data with a backup. Takes a safety backup first", A.RestoreArgs, async (c, a) => { var s = c.Service(a.Service); return await _c.Restore(s, a.Backup, a.SkipCopy, c.Ct); });
+        Add("backup.restore", Risk.Destructive, "Overwrite a service's data with a backup. Takes a safety backup first", A.RestoreArgs, async (c, a) => { var s = c.Settled(a.Service); return await _c.Restore(s, a.Backup, a.SkipCopy, c.Ct); });
         Add("backup.policy", Risk.Write, "Change when backups run and how many are kept", A.BackupPolicyArgs, (c, a) => { var s = c.Service(a.Service); if (a.Schedule is not null) Cron.Parse(a.Schedule); if (!s.KeepsData) throw new Refusal($"{s.Name} keeps no data."); var p = (s.Backup ?? new BackupPolicy()) with { Enabled = a.Enabled }; if (a.Schedule is not null) p = p with { Schedule = a.Schedule }; if (a.Keep is { } k) p = p with { Keep = Math.Clamp(k, 1, 365) }; if (_c.Store.Backups.All.Count(b => b.ServiceId == s.Id && b.Ok) > p.Keep && p.Keep < (s.Backup ?? new BackupPolicy()).Keep) c.MayLose("delete the oldest backups"); _c.Store.Services.Edit(s.Id, x => x with { Backup = p }); return $"{s.Project}/{s.Name}: backups {(p.Enabled ? $"on schedule {p.Schedule}, keeping {p.Keep}" : "off")}."; });
 
         Add("backup.platform", Risk.Write, "Copy the control plane's own state to object storage now. It also happens every night", A.NoArgs, async (c, _) => { await _c.SaveState(c.Ct); return new Reply("Copied. With the recovery key (sudo adj recovery-key), `adj recover` rebuilds this control plane on any server.", null, "Copied the control plane's own state to object storage."); }, fleet: true);

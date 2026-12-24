@@ -3,7 +3,7 @@ import { act, fleet, full, get, go, incidents, link, moving, nodes, place, pulse
 import type { Backup, Release, Service as S } from "../types";
 import { Btn, Copy, Empty, Field, Form, LogView, Snippet, StateText, Tabs, Who } from "../ui";
 import { Charts, serviceCharts } from "../chart";
-import { ago, bytes, cores, host, mb, plural, rate, took } from "../format";
+import { ago, bytes, cores, host, mb, plural, rate, took, keepsData } from "../format";
 import { IncidentItem } from "./bridge";
 
 const Terminal = lazy(() => import("./terminal"));
@@ -27,12 +27,12 @@ function Page(p: { s: S }) {
       <div class="sect" style={{ gap: "5px" }}>
         <h1>{p.s.name}</h1>
         <div class="row" style={{ gap: "6px 16px" }}><StateText state={p.s.state} /><For each={p.s.urls.slice(0, 2)}>{(u) => <a href={u} target="_blank" rel="noreferrer">{host(u)}</a>}</For>
-          <span class="dim">{p.s.previewNumber ? `preview of pull request ${p.s.previewNumber}` : `in ${p.s.project}`}{p.s.placement.length ? ` on ${[...new Set(p.s.placement)].map((n) => fleet.nodes[n]?.name ?? n).join(", ")}` : ""}</span></div>
+          <span class="dim">{p.s.previewNumber ? `preview of pull request ${p.s.previewNumber}` : `in ${p.s.project}`}{p.s.placement.length ? ` on ${[...new Set(p.s.placement)].map((n) => fleet.nodes[n]?.name ?? n).join(", ")}` : ""}{p.s.moving ? `, moving to ${fleet.nodes[p.s.moving.to]?.name}` : ""}</span></div>
       </div>
       <div class="row">
-        <Show when={p.s.kind !== "database"}><Btn look="main" do={() => act("service.deploy", { service: p.s.id, wait: false })} disabled={!!running()}>{running() ? "Releasing…" : "Release"}</Btn></Show>
+        <Show when={p.s.kind !== "database"}><Btn look="main" do={() => act("service.deploy", { service: p.s.id, wait: false })} disabled={!!running() || !!p.s.moving}>{running() ? "Releasing…" : "Release"}</Btn></Show>
         <Show when={p.s.kind !== "static" && !p.s.stopped}><Btn do={() => act("service.restart", { service: p.s.id })}>Restart</Btn></Show>
-        <Show when={p.s.stopped} fallback={<Btn sure="Stop it?" do={() => act("service.stop", { service: p.s.id })}>Stop</Btn>}><Btn do={() => act("service.start", { service: p.s.id })}>Start</Btn></Show>
+        <Show when={!p.s.moving}><Show when={p.s.stopped} fallback={<Btn sure="Stop it?" do={() => act("service.stop", { service: p.s.id })}>Stop</Btn>}><Btn do={() => act("service.start", { service: p.s.id })}>Start</Btn></Show></Show>
       </div>
     </div>
     <Show when={trouble().length}><div class="needs" style={{ "margin-top": "22px" }}><For each={trouble()}>{(i) => <IncidentItem i={i} />}</For></div></Show>
@@ -57,7 +57,7 @@ function Overview(p: { s: S }) {
   return <div class="page">
     <Show when={p.s.error && !incidents().some((i) => i.subject === p.s.id)}><p class="bad">{p.s.error}</p></Show>
     <dl class="facts">
-      <dt>Now</dt><dd>{p.s.kind === "static" ? "Files served by the edge, no container running" : p.s.state === "asleep" ? "Asleep. The next visitor wakes it" : p.s.stopped ? "Stopped" : `${plural(p.s.running, "container")} using ${mb(l()[1] ?? 0)} of ${mb(p.s.memoryMb * p.s.replicas)} and ${cores(l()[0] ?? 0)}${http() ? `, ${rate(l()[2] ?? 0)} requests/s` : ""}`}</dd>
+      <dt>Now</dt><dd>{p.s.kind === "static" ? "Files served by the edge, no container running" : p.s.state === "asleep" ? "Asleep. The next visitor wakes it" : p.s.stopped ? (p.s.moving ? "Standing still while its data travels" : "Stopped") : `${plural(p.s.running, "container")} using ${mb(l()[1] ?? 0)} of ${mb(p.s.memoryMb * p.s.replicas)} and ${cores(l()[0] ?? 0)}${http() ? `, ${rate(l()[2] ?? 0)} requests/s` : ""}`}</dd>
       <dt>Made from</dt><dd>{from()}{p.s.source.branch ? `, branch ${p.s.source.branch}` : ""}</dd>
       <Show when={last()}><dt>Last release</dt><dd><a href={`#/service/${p.s.id}/releases`}>{last()!.number}, {statusWord[last()!.status]}</a> {ago(last()!.createdAt)} by <Who by={last()!.by} />{last()!.commitMessage ? `: ${last()!.commitMessage}` : ""}</dd></Show>
     </dl>
@@ -141,7 +141,7 @@ function Data(p: { s: S }) {
   const [list, { refetch }] = createResource(() => p.s.id, (id) => get<Backup[]>("backup.list", { service: id }).catch(() => []));
   createEffect(on(pulse, (m) => { if (m?.kind === "backup") void refetch(); }));
   const still = () => list.latest?.find((b) => b.ok)?.still;
-  const keeps = () => p.s.volumes.length > 0 || p.s.kind === "database" || !!p.s.source.keeps?.length, [job, setJob] = createSignal(false);
+  const keeps = () => keepsData(p.s), [job, setJob] = createSignal(false);
   // Broken data often cannot be copied first, and that is when a restore matters most.
   const [stuck, setStuck] = createSignal("");
   const restore = async (backup: string, skipCopy = false) => { setStuck(""); if (!(await act("backup.restore", { service: p.s.id, backup, skipCopy }, false, (e) => { if (e.includes("skipCopy")) { setStuck(backup); return "Nothing was changed, because the data that is there now could not be copied first."; } }))) return; void refetch(); };
@@ -178,7 +178,7 @@ function Settings(p: { s: S }) {
       </Show>
     </Form>
     <Show when={git()}><section class="sect"><h2>Release from a push</h2><p class="dim">Add this webhook to the repository. It works with GitHub, GitLab and Gitea.</p><Snippet text={hook()} /><Show when={full_()} fallback={<div class="row"><Btn do={async () => setFull(await get<S>("service.get", { service: p.s.id }))}>Show its secret</Btn></div>}><Snippet text={full_()!.webhookSecret || "Only people with full access can see the secret."} /></Show></section></Show>
-    <Show when={nodes().length > 1 && p.s.kind !== "static"}><Form action="service.move" with={{ service: p.s.id }} save="Move" look="plain"><h2>Move to another server</h2><Field label="Server" hint={p.s.volumes.length ? "Its data moves with it. It is offline while the data is copied" : "Visitors do not notice"}><select name="node"><For each={nodes().filter((n) => !p.s.placement.includes(n.id))}>{(n) => <option value={n.name}>{n.name}</option>}</For></select></Field></Form></Show>
+    <Show when={nodes().length > 1 && p.s.kind !== "static"}><Form action="service.move" with={{ service: p.s.id, wait: false }} save="Move" look="plain"><h2>Move to another server</h2><Field label="Server" hint={keepsData(p.s) ? "Its data goes along. It works until the other server is ready, then stands still while the files travel" : "Visitors do not notice"}><select name="node"><For each={nodes().filter((n) => !p.s.placement.includes(n.id))}>{(n) => <option value={n.name}>{n.name}</option>}</For></select></Field></Form></Show>
     <section class="sect"><h2>Delete</h2><div class="row"><Btn sure={`Delete ${p.s.name}?`} do={async () => { if (await act("service.delete", { service: p.s.id })) go("services"); }}>Delete the service, keep its data</Btn><Show when={p.s.volumes.length}><Btn sure="Delete the data for good?" do={async () => { if (await act("service.delete", { service: p.s.id, deleteData: true })) go("services"); }}>Delete it with its data</Btn></Show></div></section>
   </div>;
 }

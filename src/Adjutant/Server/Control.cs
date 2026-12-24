@@ -21,7 +21,7 @@ public sealed class Control : IAsyncDisposable
     private readonly SemaphoreSlim _acmeWork = new(1, 1);
     private volatile bool _domainsAgain;
     private readonly Timer _domains;
-    private readonly HashSet<string> _exporting = [];
+    private readonly Dictionary<string, Task> _exporting = [];
 
     public ControlOptions Options { get; }
     public string DataDir => Options.DataDir;
@@ -35,6 +35,7 @@ public sealed class Control : IAsyncDisposable
     public Notifier Notifier { get; }
     public Watch Watch { get; }
     public Fleet Fleet { get; }
+    public Mover Mover { get; }
     public Acme Acme { get; }
     public BlobStore Blobs { get; }
     public Live Live { get; }
@@ -59,6 +60,7 @@ public sealed class Control : IAsyncDisposable
         Deployer = new Deployer(Store, Vault, Hub, Planner, Scheduler, DataDir);
         Notifier = new Notifier(Store, Vault);
         Watch = new Watch(Store, Hub, Metrics, Deployer, Notifier);
+        Mover = new Mover(this);
         Fleet = new Fleet(Store, Vault, Hub, Planner, Scheduler, Metrics, Watch, PanelUrl, pin);
         Acme = new Acme(Store, Vault, Planner, Watch);
         Blobs = new BlobStore(Path.Combine(DataDir, "blobs"));
@@ -95,6 +97,7 @@ public sealed class Control : IAsyncDisposable
         Local.Start();
         var recovered = Recovery.Begin(this, facts.PublicIp);
         Hub.Attach(Planner.LocalNode, new LocalConnection(Local), facts);
+        Mover.Resume();
         Deployer.Resume();
         Telegram.Sync();
         if (recovered) _ = Task.Run(async () => { try { await Recovery.Finish(this, _stop.Token); } catch (Exception e) when (e is not OperationCanceledException) { Log.Error("recovery", "finish", e); } });
@@ -270,16 +273,23 @@ public sealed class Control : IAsyncDisposable
         foreach (var c in Store.Settings.Channels) _ = Notifier.Send(c, $"{a.By.Name} asks for permission", c.Listen ? exact : $"{a.Summary}{(a.Why is null ? "" : $"\n{a.Why}")}", Severity.Warning, false, c.Listen ? (System.Text.Json.Nodes.JsonArray)buttons.DeepClone() : null);
     }
 
+    /// <summary>Work that goes on when whoever asked for it hangs up. It ends with this process at the latest.</summary>
+    public Task<string> Background(Func<CancellationToken, Task<string>> work)
+    {
+        var task = Task.Run(() => work(_stop.Token));
+        _ = task.ContinueWith(t => { if (t.Exception?.InnerException is not Refusal and { } e) Log.Error("background", "failed", e); }, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
+        return task;
+    }
+
     // ── Work on services ────────────────────────────────────────────────────
 
     public async Task DeleteService(Service s, bool deleteData, CancellationToken ct)
     {
         foreach (var p in Store.Services.All.Where(x => x.PreviewOf == s.Id).ToList()) await DeleteService(p, true, ct);
         foreach (var d in Store.Deployments.All.Where(d => d.ServiceId == s.Id && !Deployer.Terminal(d.Status)).ToList()) try { Deployer.Cancel(d.Id); } catch (Refusal) { /* already rolling; removal below ends it */ }
-        var nodes = Hub.StatusOf(s.Id).Select(x => x.Node).Union(s.Placement).Distinct().Where(Hub.IsConnected).ToList();
         Store.Services.Remove(s.Id);
         Planner.PushNow();
-        if (deleteData) foreach (var n in nodes) await Hub.Run(n, new RunTask { TaskId = Ids.New("task"), Kind = "purge", ServiceId = s.Id, Volumes = [.. s.Volumes.Select(v => v.Name)], TimeoutSeconds = 240 }, ct);
+        if (deleteData) foreach (var n in Hub.ConnectedNodes.ToList()) await Hub.Run(n, new RunTask { TaskId = Ids.New("task"), Kind = "purge", ServiceId = s.Id, Volumes = [.. s.Volumes.Select(v => v.Name)], TimeoutSeconds = 240 }, ct); // also where it lived before it moved
         foreach (var i in Store.Incidents.All.Where(i => i.Subject == s.Id && i.ResolvedAt is null).ToList()) Watch.Close(i.Kind, s.Id);
         foreach (var d in Store.Deployments.All.Where(d => d.ServiceId == s.Id).ToList()) Store.Deployments.Remove(d.Id);
         Metrics.Forget(s.Id);
@@ -314,12 +324,12 @@ public sealed class Control : IAsyncDisposable
     }
 
     /// <summary>Built images live where they were built. Before other nodes need one, get a copy to the control plane.</summary>
-    public void EnsureImageBlob(Service s, IReadOnlyList<string> nodes)
+    /// <returns>Ends when the image can be fetched, or when it is clear that it cannot be.</returns>
+    public Task EnsureImageBlob(Service s, IReadOnlyList<string> nodes)
     {
-        if (s.ActiveDeployment is not { } id || Store.Deployments.Find(id) is not { BuiltOn: { } origin, Image: { } image } d || !image.StartsWith("adj/", StringComparison.Ordinal) || nodes.All(n => n == origin)) return;
-        if (File.Exists(Blobs.PathOf($"image-{d.Id}"))) return;
-        lock (_exporting) if (!_exporting.Add(d.Id)) return;
-        _ = Task.Run(async () =>
+        if (s.ActiveDeployment is not { } id || Store.Deployments.Find(id) is not { BuiltOn: { } origin, Image: { } image } d || !image.StartsWith("adj/", StringComparison.Ordinal) || nodes.All(n => n == origin)) return Task.CompletedTask;
+        if (File.Exists(Blobs.PathOf($"image-{d.Id}"))) return Task.CompletedTask;
+        lock (_exporting) return _exporting.TryGetValue(d.Id, out var going) ? going : _exporting[d.Id] = Task.Run(async () =>
         {
             try
             {

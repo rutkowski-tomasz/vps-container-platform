@@ -45,6 +45,8 @@ public sealed record Workload
     public string? HealthCommand { get; init; }
     public int SleepAfterSeconds { get; init; }
     public bool Stopped { get; init; }
+    /// <summary>With <see cref="Stopped"/>: get images, networks and volumes ready, because it is about to move here.</summary>
+    public bool Prepare { get; init; }
 }
 
 public sealed record Route

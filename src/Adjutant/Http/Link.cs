@@ -84,7 +84,7 @@ public sealed class NodeLink(Control c)
     /// <summary>A node may read what it was told to run and write what it was asked to produce.</summary>
     public bool MayRead(FleetNode n, string blob)
     {
-        if (blob.StartsWith("backup-", StringComparison.Ordinal)) return c.Store.Services.All.Any(s => s.Placement.Contains(n.Id) && blob.StartsWith($"backup-{s.Id}-", StringComparison.Ordinal));
+        if (blob.StartsWith("backup-", StringComparison.Ordinal)) return c.Store.Services.All.Any(s => (s.Placement.Contains(n.Id) || s.Moving?.To == n.Id) && blob.StartsWith($"backup-{s.Id}-", StringComparison.Ordinal));
         return blob.StartsWith("image-", StringComparison.Ordinal) || blob.StartsWith("site-", StringComparison.Ordinal) || blob.StartsWith("upload-", StringComparison.Ordinal);
     }
 

@@ -190,6 +190,7 @@ public sealed class Reconciler(Docker docker, Runtimes runtimes, string dataDir,
         {
             rt.Endpoints = [];
             foreach (var c in mine.Where(c => c.State == "running")) await docker.Stop(c.Id, 15, ct);
+            if (w.Prepare) await EnsureImage(w, ct);
             return Status(w, RunState.Stopped, 0);
         }
 
@@ -550,6 +551,7 @@ public sealed class Reconciler(Docker docker, Runtimes runtimes, string dataDir,
         {
             rt.Endpoints = [];
             foreach (var c in mine.Where(c => c.State == "running")) await docker.Stop(c.Id, 15, ct);
+            if (w.Prepare && _status.GetValueOrDefault(w.ServiceId) is not { State: RunState.Stopped }) await PrepareStack(w, ct);
             return Status(w, RunState.Stopped, 0);
         }
         var dir = StackDir(w.ServiceId);
@@ -595,6 +597,17 @@ public sealed class Reconciler(Docker docker, Runtimes runtimes, string dataDir,
         var broken = counted.FirstOrDefault(c => c.State is "exited" or "dead" or "restarting" && !c.Status.StartsWith("Exited (0)", StringComparison.Ordinal));
         var state = running >= counted.Count(c => !c.Status.StartsWith("Exited (0)", StringComparison.Ordinal)) ? (starting ? RunState.Starting : RunState.Running) : running > 0 ? RunState.Degraded : RunState.Failed;
         return Status(w, state, running, broken is null ? null : $"{broken.Labels.GetValueOrDefault("com.docker.compose.service")}: {broken.Status}", serving: w.DeploymentId);
+    }
+
+    /// <summary>Everything short of starting: images, networks, folders and volumes, so that its data has a place to go to.</summary>
+    private async Task PrepareStack(Workload w, CancellationToken ct)
+    {
+        Directory.CreateDirectory(StackDir(w.ServiceId));
+        await docker.EnsureNetwork(NetworkOf(w.Project), ct);
+        StackFiles.Write(w.Compose!, StackDir(w.ServiceId));
+        var pull = await Compose(w, ["pull", "--quiet", "--ignore-buildable"], TimeSpan.FromMinutes(20), ct);
+        var made = await Compose(w, ["create", .. pull.Ok ? Array.Empty<string>() : ["--pull", "never"]], TimeSpan.FromMinutes(20), ct);
+        if (!made.Ok) throw new RolloutFailed(Text.Tail(Complaint(pull.Ok ? made.Err + made.Out : pull.Err + pull.Out), 600));
     }
 
     // ── Sleep and wake ──────────────────────────────────────────────────────

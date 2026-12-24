@@ -155,6 +155,8 @@ public sealed record Service
     public IReadOnlyList<string> Placement { get; set; } = [];
     /// <summary>Copies on nodes the service is moving away from. They serve until the new ones do.</summary>
     public IReadOnlyList<Stay> Leaving { get; set; } = [];
+    /// <summary>Set while its data travels to another server. It counts as placed on the old one until that is done.</summary>
+    public Move? Moving { get; init; }
 
     public string? ActiveDeployment { get; init; }
     public string? PreviewOf { get; init; }
@@ -271,6 +273,9 @@ public sealed record Activity
     public string? Subject { get; init; }
     public required string Text { get; init; }
 }
+
+/// <param name="WasStopped">What <see cref="Service.Stopped"/> goes back to; it is set while the files are copied.</param>
+public sealed record Move(string To, bool WasStopped);
 
 public sealed record BackupRun
 {

@@ -107,6 +107,7 @@ public sealed class Deployer
         {
             if (_store.Deployments.Find(d.Id)?.Status != DeployStatus.Queued) return;
             if (_store.Services.Find(d.ServiceId) is not { } s) { Finish(d, DeployStatus.Cancelled, "The service was deleted."); return; }
+            if (s.Moving is not null) { AppendLog(d.Id, "Waiting for the service to arrive on its new server."); return; }
             if (_store.Deployments.All.Any(o => o.ServiceId == s.Id && o.Status == DeployStatus.Rolling)) return; // picked up when that one settles
 
             var place = _scheduler.Place(s);

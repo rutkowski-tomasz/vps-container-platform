@@ -1,3 +1,4 @@
+import type { Service } from "./types";
 import { createSignal } from "solid-js";
 
 // One clock for every "3 min ago" on the page, stopped while nobody looks.
@@ -19,3 +20,5 @@ export const rate = (v: number) => (v >= 10 ? Math.round(v).toLocaleString("en")
 export const plural = (k: number, one: string, many = one + "s") => `${k} ${k === 1 ? one : many}`;
 export const host = (url?: string) => (url ? url.replace(/^https?:\/\//, "").replace(/\/$/, "") : "");
 export const stateWord: Record<string, string> = { pending: "waiting", starting: "starting", running: "running", asleep: "asleep", degraded: "struggling", failed: "down", stopped: "stopped" };
+/** Whether it has something that must travel with it. */
+export const keepsData = (s: Service) => s.volumes.length > 0 || s.kind === "database" || !!s.source.keeps?.length;

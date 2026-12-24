@@ -5,7 +5,7 @@ import { approvals, demo, fleet, full, go, incidents, link, moving, nodes, place
 import { Reactor, type Hit } from "./reactor";
 import { answer, ask, brief, canListen, confirm, dismiss, heard, level, listen, mode, setAnswer } from "./voice";
 import { Btn, Dot } from "./ui";
-import { mb, rate, stateWord } from "./format";
+import { mb, rate, stateWord, keepsData } from "./format";
 import { Bridge } from "./views/bridge";
 import { Gate } from "./views/gate";
 
@@ -42,7 +42,7 @@ function Dial(p: { docked: boolean }) {
 function offerMove(service: string, node: string) {
   const s = fleet.services[service], n = fleet.nodes[node]; if (!s || !n) return;
   const need = s.memoryMb, free = n.capacityMb - n.committedMb, tight = s.kind !== "static" && need > free;
-  setAnswer({ by: "rules", conversation: "", speech: `Move ${s.name} to ${n.name}? ${tight ? `It reserves ${mb(need)} and only ${mb(Math.max(0, free))} is free there.` : s.volumes.length ? "Its data moves along, so it is offline while that is copied." : "Nobody will notice; the old copy stops once the new one answers."}`, proposal: { action: "service.move", args: { service: s.id, node: n.name }, summary: tight ? "Move it anyway" : `Move ${s.name}` } });
+  setAnswer({ by: "rules", conversation: "", speech: `Move ${s.name} to ${n.name}? ${tight ? `It reserves ${mb(need)} and only ${mb(Math.max(0, free))} is free there.` : keepsData(s) ? "Its data goes along, so it stands still while the files travel." : "Nobody will notice; the old copy stops once the new one answers."}`, proposal: { action: "service.move", args: { service: s.id, node: n.name, wait: false }, summary: tight ? "Move it anyway" : `Move ${s.name}` } });
 }
 
 /** The same fleet as text: what the dial shows, for the keyboard, screen readers and long names. */

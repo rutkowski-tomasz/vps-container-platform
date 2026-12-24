@@ -94,11 +94,11 @@ public sealed partial class Actions
             return $"Restarted {s.Project}/{s.Name}.";
         });
 
-        Add("service.stop", Risk.Write, "Stop a service and keep its configuration and data", A.ServiceArgs, (c, a) => { var s = c.Service(a.Service); _c.Store.Services.Edit(s.Id, x => x with { Stopped = true }); _c.Planner.Push(); return $"Stopped {s.Project}/{s.Name}."; });
+        Add("service.stop", Risk.Write, "Stop a service and keep its configuration and data", A.ServiceArgs, (c, a) => { var s = c.Settled(a.Service); _c.Store.Services.Edit(s.Id, x => x with { Stopped = true }); _c.Planner.Push(); return $"Stopped {s.Project}/{s.Name}."; });
 
         Add("service.start", Risk.Write, "Start a stopped service, or wake a sleeping one", A.ServiceArgs, async (c, a) =>
         {
-            var s = c.Service(a.Service);
+            var s = c.Settled(a.Service);
             if (s.ActiveDeployment is null) return await Finish(c, _c.Deployer.Start(s, c.Actor, "Started"), true, $"Started {s.Project}/{s.Name}.");
             var wake = !s.Stopped && _c.Hub.Summary(s).State == RunState.Asleep;
             _c.Store.Services.Edit(s.Id, x => x with { Stopped = false });
@@ -109,7 +109,7 @@ public sealed partial class Actions
 
         Add("service.scale", Risk.Write, "Set the number of replicas", A.ScaleArgs, (c, a) =>
         {
-            var s = c.Service(a.Service);
+            var s = c.Settled(a.Service);
             if (a.Replicas is < 1 or > 20) throw new Refusal("Replicas must be between 1 and 20. Use service.stop to turn a service off.");
             if (a.Replicas > 1 && !Fleet.Movable(s)) throw new Refusal($"{s.Name} keeps data on one node, so it cannot have more than one replica.");
             var after = _c.Store.Services.Edit(s.Id, x => x with { Replicas = a.Replicas })!;
@@ -117,19 +117,23 @@ public sealed partial class Actions
             return $"Scaled {s.Project}/{s.Name} from {s.Replicas} to {Text.Plural(a.Replicas, "replica")}.";
         });
 
-        Add("service.move", Risk.Write, "Move a stateless service to another node without downtime", A.MoveArgs, (c, a) =>
+        Add("service.move", Risk.Write, "Move a service to another node. Without data nobody notices; with data it stands still while its files travel, and stays put if anything goes wrong", A.MoveArgs, async (c, a) =>
         {
-            var s = c.Service(a.Service);
+            var s = c.Settled(a.Service);
             var n = _c.FindNode(a.Node);
-            if (!Fleet.Movable(s)) throw new Refusal($"{s.Name} keeps data on {_c.Store.Nodes.Find(s.Placement.FirstOrDefault() ?? "")?.Name}. Back it up, create it on {n.Name}, and restore there.", 409);
-            var after = _c.Store.Services.Edit(s.Id, x => x with { Node = n.Id })!;
-            Reschedule(after, s);
-            return $"Moving {s.Project}/{s.Name} to {n.Name}.";
+            if (Fleet.Movable(s))
+            {
+                Reschedule(_c.Store.Services.Edit(s.Id, x => x with { Node = n.Id })!, s);
+                return $"Moving {s.Project}/{s.Name} to {n.Name}.";
+            }
+            _c.Mover.Check(s, n);
+            var work = _c.Background(ct => _c.Mover.Move(s.Id, n, c.Actor, ct)); // a caller that hangs up does not leave it halfway
+            return new Reply(a.Wait ? await work.WaitAsync(c.Ct) : $"Moving {s.Project}/{s.Name} to {n.Name}. It works on until {n.Name} is ready, then stands still while its files travel.", null, "");
         });
 
         Add("service.delete", Risk.Destructive, "Delete a service. Volumes are kept unless deleteData is true", A.DeleteServiceArgs, async (c, a) =>
         {
-            var s = c.Service(a.Service);
+            var s = c.Settled(a.Service);
             var users = _c.Planner.Dependants(s).ToList();
             if (users.Count > 0) throw new Refusal($"{string.Join(", ", users.Select(u => u.Name))} still refer{(users.Count == 1 ? "s" : "")} to {s.Name} in their environment. Change that first.", 409);
             await _c.DeleteService(s, a.DeleteData, c.Ct);
@@ -331,7 +335,12 @@ public sealed partial class Actions
         if (a.Command is not null) s = s with { Command = a.Command.Length == 0 ? null : a.Command };
         if (a.AutoDeploy is { } auto) s = s with { AutoDeploy = auto };
         if (a.Previews is { } prev) s = s with { Previews = s.Previews with { Enabled = prev } };
-        if (a.Node is not null) s = s with { Node = a.Node.Length == 0 ? null : _c.FindNode(a.Node).Id };
+        if (a.Node is not null)
+        {
+            var on = a.Node.Length == 0 ? null : _c.FindNode(a.Node);
+            if (on is not null && s.Placement.Count > 0 && !s.Placement.Contains(on.Id) && !Fleet.Movable(s)) throw new Refusal($"{s.Name} keeps data on another server, and a new place alone would start it empty. service.move takes the data along.", 409);
+            s = s with { Node = on?.Id };
+        }
         string? Keep(string? now, string? change) => change is null ? now : change.Length == 0 ? null : change;
         s = s with { Build = s.Build with { Dockerfile = Keep(s.Build.Dockerfile, a.Dockerfile), InstallCommand = Keep(s.Build.InstallCommand, a.InstallCommand), BuildCommand = Keep(s.Build.BuildCommand, a.BuildCommand), StartCommand = Keep(s.Build.StartCommand, a.StartCommand), OutputDir = Keep(s.Build.OutputDir, a.OutputDir) } };
         if (s.Volumes.Count > 0 && s.Replicas > 1) throw new Refusal("A service with volumes can only run one replica: its data lives on one node.");
@@ -344,7 +353,7 @@ public sealed partial class Actions
         {
             var place = _c.Scheduler.Place(after);
             _c.Store.Services.Edit(after.Id, x => _c.Planner.Moved(x, place.Nodes));
-            _c.EnsureImageBlob(after, place.Nodes);
+            _ = _c.EnsureImageBlob(after, place.Nodes);
         }
         _c.Planner.Push();
     }

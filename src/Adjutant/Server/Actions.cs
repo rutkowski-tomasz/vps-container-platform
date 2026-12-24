@@ -51,6 +51,9 @@ public sealed record Call(Control C, Actor Actor, ApiToken? Token, CancellationT
         return s;
     }
 
+    /// <summary>For changes that would get in the way of a service on its way to another server.</summary>
+    public Service Settled(string reference) => Service(reference) is var s && s.Moving is { } m ? throw new Refusal($"{s.Name} is moving to {C.Store.Nodes.Find(m.To)?.Name} right now. Try again when it is there.", 409) : s;
+
     public string Project(string name)
     {
         name = Ids.Slug(name);
@@ -253,7 +256,7 @@ public sealed partial class Actions
             "project.create" => $"Create the project {V("name")}",
             "node.join" => "Invite a new server",
             "node.provision" => $"Order a {V("type")} server, which costs money every month",
-            "node.drain" => $"Move everything off {V("node")}",
+            "node.drain" => $"Move everything off {V("node")}{(On("withData") ? ", data included" : " that keeps no data")}",
             "node.remove" => $"Remove the server {V("node")}",
             _ => $"{def.Description.Split(". ")[0].TrimEnd('.')}{(a.Count == 0 ? "" : $" ({string.Join(", ", a.Where(p => p.Value is not null).Select(p => $"{p.Key} {V(p.Key)}"))})")}",
         };

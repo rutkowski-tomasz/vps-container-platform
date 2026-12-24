@@ -2,7 +2,7 @@ import { createSignal, For, Show } from "solid-js";
 import { act, fleet, go, incidents, services } from "../state";
 import { Btn, Empty, Field, Form, StateText } from "../ui";
 import { Charts, nodeCharts } from "../chart";
-import { ago, mb, money, plural } from "../format";
+import { ago, mb, money, plural, keepsData } from "../format";
 import { IncidentItem } from "./bridge";
 
 export const Meter = (p: { label: string; value: number; text: string }) => <div class="sect" style={{ gap: "5px" }}><div class="head" style={{ gap: "8px" }}><span>{p.label}</span><span class="num">{p.text}</span></div><div class="bar"><i class={p.value > 0.9 ? "hot" : ""} style={{ width: `${Math.max(1, Math.min(100, p.value * 100))}%` }} /></div></div>;
@@ -21,6 +21,6 @@ export default function NodePage(p: { id: string }) {
     <Charts subject={p.id} charts={nodeCharts} caps={{ Memory: n().facts.memoryMb, Disk: n().facts.diskGb }} />
     <section class="sect"><h2>About</h2><dl class="facts"><dt>System</dt><dd>{n().facts.os}, kernel {n().facts.kernel}, {n().facts.arch}</dd><dt>Docker</dt><dd>{n().facts.docker}</dd><dt>Agent</dt><dd>{n().facts.version}<Show when={fleet.version && n().facts.version && n().facts.version !== fleet.version}> <Btn do={() => act("node.upgrade", { node: n().id })}>Upgrade to {fleet.version}</Btn></Show></dd></dl>
       <Show when={edit()} fallback={<div class="row"><Btn do={() => setEdit(true)}>Rename or set its price</Btn></div>}><Form action="node.update" with={{ node: n().id }} save="Save" done={() => setEdit(false)}><div class="two"><Field label="Name"><input name="name" value={n().name} /></Field><Field label="Price per month"><input name="monthlyCost" type="number" step="0.01" min="0" value={n().monthlyCost} /></Field></div></Form></Show></section>
-    <Show when={!n().local}><section class="sect"><h2>Take it out of service</h2><p class="dim">Draining moves everything elsewhere without downtime. A rented server is cancelled when you remove it.</p><div class="row"><Btn sure="Move everything away?" do={() => act("node.drain", { node: n().id })}>Drain</Btn><Btn sure={`Remove ${n().name}?`} do={async () => { if (await act("node.remove", { node: n().id })) go("nodes"); }}>Remove from the fleet</Btn></div></section></Show>
+    <Show when={!n().local}><section class="sect"><h2>Take it out of service</h2><p class="dim">Draining moves everything elsewhere without downtime, except what keeps data: that stays, or stands still while its files travel. A rented server is cancelled when you remove it.</p><div class="row"><Btn sure="Move everything away?" do={() => act("node.drain", { node: n().id })}>Drain</Btn><Show when={here().some(keepsData)}><Btn sure="Move the data as well?" do={() => act("node.drain", { node: n().id, withData: true })}>Drain, data included</Btn></Show><Btn sure={`Remove ${n().name}?`} do={async () => { if (await act("node.remove", { node: n().id })) go("nodes"); }}>Remove from the fleet</Btn></div></section></Show>
   </div></Show>;
 }
