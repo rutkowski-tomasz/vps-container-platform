@@ -77,8 +77,8 @@ public sealed class Mover(Control c)
                 if (there)
                 {
                     var can = await c.Hub.Run(from.Id, Task("movable", 60), ct);
-                    if (!can.Ok) throw new Refusal(can.Output, 409);
-                    roots = can.Output.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+                    if (!can.Ok && !old) throw new Refusal(can.Output, 409);
+                    if (can.Ok) roots = can.Output.Split('\n', StringSplitOptions.RemoveEmptyEntries);
                 }
                 s = Edit(id, x => x with { Moving = new Move(to.Id, x.Stopped, from.Id) });
                 if (Releasing(id)) throw new Refusal("A release began at the same moment. Move it when that is done", 409);

@@ -71,15 +71,20 @@ It stands still only during the second and third step: a few seconds plus the ti
 its copy. If anything fails before the third step, or the control plane is restarted, the service goes on where it was.
 
 In the third step the new place becomes the right one, because somebody may have written there. The service goes back only
-if it plainly failed to start without ever answering. If it is half up, or its server falls silent, it stays, and an
-incident says so and when the old copy was made. Going back then is your decision, because it can cost what was written
-since: `service.move` with `oldCopy=true` starts it on the old copy and keeps the newer data where it is. That also works while the new
-server is dead; if it is only cut off, it goes on with its own copy until it hears of the change. Neither server can be removed during a move, not even with `force`.
+if it plainly failed to start without ever answering. If it is half up, or its server was out of sight meanwhile, it
+stays, and an incident says so and when the old copy was made.
+
+Going back then is your decision, because it can cost what was written since. `service.move` with `oldCopy=true` starts it
+on the old copy and keeps the newer data where it is. The old server is asked first whether every volume and folder is
+still there. This also works while the new server is dead. If that one is only cut off, it goes on with its own copy until
+it hears of the change. A lost server cannot be removed while another one holds an old copy of something that was on it,
+and neither end of a move can be removed before it is over, not even with `force`.
 
 Folders of the server itself (`/srv/photos:/photos`) are not part of the copy, so a stack that uses one is refused before
-anything stops. Volumes without a name travel too. What an earlier version of the stack used and the current one does not
-is left behind, and the answer names it. The old copy is removed when the service is deleted with its data. Database files are tied to one kind of processor, so x64 and arm64
-do not mix. `node.drain withData=true` empties a whole server like this, one service after another.
+anything stops. Volumes without a name travel too, but there is no going back to them. What an earlier version of the
+stack used and the current one does not is left behind, and the answer names it. The old copy is removed when the service
+is deleted with its data. Database files are tied to one kind of processor, so x64 and arm64 do not mix.
+`node.drain withData=true` empties a whole server like this, one service after another.
 
 ## State
 
