@@ -71,7 +71,23 @@ There is also `adj mcp` over stdio, `adj <action> --json`, `POST /api/{action}`,
 
 ## How little it needs
 
-<!-- numbers -->
+Control plane, agent and proxy together, at rest with ten running services:
+
+| Memory | Processor | Start to first answer | Size |
+|---|---|---|---|
+| 43 MB, 17 MB of it private | 0.025 % of one core | under half a second | one file of 25 MB |
+
+The proxy with one processor core, 64 connections and answers of 1 KB over plain HTTP:
+
+| | Requests per second | 99 % answered within |
+|---|---|---|
+| nginx | 43,277 | 2.2 ms |
+| **Adjutant** | **23,011** | **4.3 ms** |
+| Traefik 3 | 14,301 | 14.9 ms |
+| Caddy 2 | 11,062 | 13.0 ms |
+
+All on the same machine with four 2.1 GHz cores, so compare the rows with each other and not with numbers from elsewhere.
+HTTPS and HTTP/2 were not measured. The method, the scripts and every round are in [tests/bench](tests/bench/RESULTS.md).
 
 ## More
 
