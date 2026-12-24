@@ -106,6 +106,7 @@ public static class Recovery
     /// <summary>Images and data of the lost server are gone: build the ones again, restore the others.</summary>
     public static async Task Finish(Control c, CancellationToken ct)
     {
+        foreach (var s in c.Store.Services.All.Where(s => s.OldCopy?.Node == Planner.LocalNode).ToList()) c.Store.Services.Edit(s.Id, x => x with { OldCopy = null }); // same name, new machine
         var here = c.Store.Services.All.Where(s => s.Placement.Contains(Planner.LocalNode) && !s.Stopped && s.PreviewOf is null).ToList();
         c.Say(Actor.System, "recovered", null, $"This control plane was rebuilt from its backup. Bringing back {Text.Plural(here.Count, "service")} of the lost server.");
         foreach (var s in here.Where(s => s.Source.Type is SourceType.Git or SourceType.Upload)) c.Deployer.Start(s, Actor.System, "Its image was lost with the old server", upload: c.Store.Deployments.Find(s.ActiveDeployment ?? "")?.UploadBlob);

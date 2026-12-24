@@ -279,7 +279,9 @@ public sealed record Activity
 /// <param name="WasStopped">What <see cref="Service.Stopped"/> goes back to; it is set while the files are copied.</param>
 /// <param name="HandedOver">Its data has arrived and it starts in the new place. The old one keeps its stopped containers until that is certain.</param>
 public sealed record Move(string To, bool WasStopped, string From = "", bool HandedOver = false);
-public sealed record OldCopy(string Node, DateTimeOffset At);
+/// <param name="Roots">The volumes and folders it consists of, to see before going back that they are all still there.</param>
+/// <param name="Keeps">What the service kept then. If it keeps more now, the old copy is not enough for it.</param>
+public sealed record OldCopy(string Node, DateTimeOffset At, IReadOnlyList<string> Roots, IReadOnlyList<string> Keeps);
 
 public sealed record BackupRun
 {

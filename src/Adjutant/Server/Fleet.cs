@@ -133,6 +133,9 @@ public sealed class Fleet(Store store, Vault vault, Hub hub, Planner planner, Sc
         var here = store.Services.All.Where(s => s.Placement.Contains(nodeId)).ToList();
         if (!force && store.Services.All.FirstOrDefault(s => s.Leaving.Any(l => l.Node == nodeId)) is { } going) throw new Refusal($"{going.Project}/{going.Name} is still moving off {node.Name}. Try again in a moment.", 409);
         if (here.Count > 0 && !force) throw new Refusal($"{node.Name} still runs {string.Join(", ", here.Select(s => $"{s.Project}/{s.Name}"))}. Drain it first, or pass force=true to lose what cannot move.", 409);
+        // Forgetting where it was would let the next release start on the old copy, or on nothing, without anybody deciding it.
+        if (here.FirstOrDefault(s => !Movable(s) && s.OldCopy is { } o && o.Node != nodeId && store.Nodes.Find(o.Node) is not null) is { } last)
+            throw new Refusal($"The data of {last.Project}/{last.Name} is lost with {node.Name}, except for a copy from {last.OldCopy!.At:yyyy-MM-dd HH:mm} UTC on {store.Nodes.Find(last.OldCopy.Node)!.Name}. Go back to that one first: service.move service={last.Project}/{last.Name} node={store.Nodes.Find(last.OldCopy.Node)!.Name} oldCopy=true", 409);
         foreach (var s in here) if (Movable(s) && store.Nodes.All.Any(n => n.Id != nodeId && Scheduler.Usable(n))) MoveOff(s, new HashSet<string> { nodeId }); else store.Services.Edit(s.Id, x => x with { Placement = [], Leaving = [], ActiveDeployment = null });
         planner.PushNow();
         if (node.ProviderId is { } pid)
@@ -239,6 +242,7 @@ public sealed class Fleet(Store store, Vault vault, Hub hub, Planner planner, Sc
         {
             var here = store.Services.All.Where(s => s.Placement.Contains(n.Id)).ToList();
             if (store.Services.All.Any(s => s.Moving is { } m && (m.To == n.Id || m.From == n.Id))) continue;
+            if (store.Incidents.All.Any(i => i is { Kind: "move", ResolvedAt: null } && store.Services.Find(i.Subject)?.OldCopy?.Node == n.Id)) continue; // somebody may want to go back to it
             if (here.Any(s => !Movable(s)) && !(withData && nodes.Any(o => o.Id != n.Id && o.Facts.Arch == n.Facts.Arch))) continue;
             var free = nodes.Where(o => o.Id != n.Id).Sum(o => Math.Max(0, Scheduler.Capacity(o) - scheduler.Committed(o.Id)));
             if (free > scheduler.Committed(n.Id) * 1.3) return n;

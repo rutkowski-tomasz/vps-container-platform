@@ -10,6 +10,7 @@ public sealed class MoverTests : IAsyncLifetime
     private string? _fails;
     private bool _starts = true;
     private volatile bool _slow, _half;
+    private string _roots = "data";
     private readonly CancellationTokenSource _stop = new();
 
     public ValueTask InitializeAsync()
@@ -17,7 +18,7 @@ public sealed class MoverTests : IAsyncLifetime
         _f.Running("db", s => s with { Kind = ServiceKind.Database, Engine = "postgres", Volumes = [new Volume("data", "/data")] }, "atlas");
         foreach (var n in new[] { "atlas", "borealis" })
         {
-            _f.Nodes[n].Answer = t => { lock (_log) _log.Add($"{n} {t.Kind}"); return new TaskDone(t.TaskId, t.Kind != _fails, t.Kind == _fails ? "no room" : "done", 0, 2048); };
+            _f.Nodes[n].Answer = t => { lock (_log) _log.Add($"{n} {t.Kind}"); return new TaskDone(t.TaskId, t.Kind != _fails, t.Kind == _fails ? "no room" : t.Kind == "movable" ? _roots : "done", t.Kind == _fails ? 3 : 0, 2048); };
             _ = Obey(n);
         }
         return ValueTask.CompletedTask;
@@ -169,7 +170,71 @@ public sealed class MoverTests : IAsyncLifetime
         await Move();
         _f.C.Hub.Detach("node_borealis", _f.Nodes["borealis"]);
         Assert.Contains("borealis is offline", (await Assert.ThrowsAsync<Refusal>(() => Move("atlas"))).Message);
-        Assert.StartsWith("Moved", (await _f.Do("service.move", new() { ["service"] = "main/db", ["node"] = "atlas", ["oldCopy"] = true })).Text);
+        Assert.Contains("If borealis is only cut off, it goes on with its own copy", (await GoBack()).Text);
+        Assert.Equal("node_atlas works", Place);
+    }
+
+    private Task<Reply> GoBack() => _f.Do("service.move", new() { ["service"] = "main/db", ["node"] = "atlas", ["oldCopy"] = true });
+
+    [Fact]
+    public async Task An_old_copy_that_was_overwritten_is_not_offered()
+    {
+        await Move();
+        _fails = "restore"; // the way back empties the folders on atlas and then fails
+        await Assert.ThrowsAsync<Refusal>(() => Move("atlas"));
+        Assert.Equal("node_borealis works", Place);
+        Assert.Null(Db.OldCopy);
+        Assert.Contains("No server has an old copy", (await Assert.ThrowsAsync<Refusal>(GoBack)).Message);
+    }
+
+    [Fact]
+    public async Task An_old_copy_must_be_complete()
+    {
+        await Move();
+        _f.C.Store.Services.Edit("svc_maindb", s => s with { Volumes = [.. s.Volumes, new Volume("wal", "/wal")] });
+        Assert.Contains("wal is not in the old copy", (await Assert.ThrowsAsync<Refusal>(GoBack)).Message);
+        _f.C.Store.Services.Edit("svc_maindb", s => s with { Volumes = [s.Volumes[0]] });
+        _fails = "held";
+        Assert.Contains("The old copy on atlas cannot be used: no room is gone. It goes on where it was, on borealis", (await Assert.ThrowsAsync<Refusal>(GoBack)).Message);
+        Assert.Null(Db.OldCopy);
+        Assert.DoesNotContain("atlas ready", Log());
+    }
+
+    [Fact]
+    public async Task Volumes_without_a_name_cannot_be_gone_back_to()
+    {
+        _roots = "data\n@box-1~nameless";
+        await Move();
+        Assert.Null(Db.OldCopy);
+    }
+
+    /// <summary>Whoever was out of sight may have served people, whatever it says when it returns.</summary>
+    [Fact]
+    public async Task A_server_that_was_cut_off_while_it_arrived_keeps_it()
+    {
+        _slow = true;
+        var move = Move();
+        await TestFleet.Until(() => Db.Placement is ["node_borealis"], "the hand-over");
+        Assert.Equal("node_atlas", Db.OldCopy!.Node); // known from here on, whatever happens next
+        await _stop.CancelAsync();
+        await Task.Delay(50, TestContext.Current.CancellationToken);
+        _f.C.Hub.Detach("node_borealis", _f.Nodes["borealis"]);
+        _f.C.Hub.Attach("node_borealis", _f.Nodes["borealis"], new NodeFacts { MemoryMb = 4096, PublicIp = "10.0.0.2", Cpus = 2, LinkPort = 7443, LinkFingerprint = "fp-borealis" });
+        _f.Report("borealis", Db, null, RunState.Failed, "dep_db", "it crashed");
+        Assert.Contains("It stays there, because it may have new data already", (await move).Text);
+        Assert.Equal("node_borealis works", Place);
+    }
+
+    [Fact]
+    public async Task A_dead_server_is_not_forgotten_while_another_has_an_old_copy()
+    {
+        await Move();
+        _f.C.Hub.Detach("node_borealis", _f.Nodes["borealis"]);
+        var why = (await Assert.ThrowsAsync<Refusal>(() => _f.Do("node.remove", new() { ["node"] = "borealis", ["force"] = true }))).Message;
+        Assert.Contains("Go back to that one first: service.move service=main/db node=atlas oldCopy=true", why);
+        await GoBack();
+        await _f.Do("node.remove", new() { ["node"] = "borealis", ["force"] = true });
+        Assert.Null(Db.OldCopy);
         Assert.Equal("node_atlas works", Place);
     }
 

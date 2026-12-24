@@ -19,9 +19,10 @@ public sealed class Mover(Control c)
         if (from.Id == to.Id) throw new Refusal($"{s.Name} is on {to.Name} already.", 409);
         if (s.Moving is { } m) throw new Refusal($"{s.Name} is moving to {c.Store.Nodes.Find(m.To)?.Name} right now.", 409);
         if (old && s.OldCopy?.Node != to.Id) throw new Refusal(s.OldCopy is { } o ? $"The old copy of {s.Name} is on {c.Store.Nodes.Find(o.Node)?.Name}, not on {to.Name}." : $"No server has an old copy of {s.Name} to go back to.", 409);
+        if (old && Keeps(s).Except(s.OldCopy!.Keeps).FirstOrDefault() is { } more) throw new Refusal($"{s.Name} keeps more now than when it left {to.Name}: {more} is not in the old copy.", 409);
         if (old && !c.Hub.IsConnected(to.Id)) throw new Refusal($"{to.Name} is offline.", 409);
         foreach (var n in new[] { from, to }) if (!old && !c.Hub.IsConnected(n.Id)) throw new Refusal($"{n.Name} is offline. The data of {s.Name} can only travel while both servers are there.", 409);
-        if (c.Store.Deployments.All.Any(d => d.ServiceId == s.Id && !Deployer.Terminal(d.Status))) throw new Refusal($"A release of {s.Name} is under way. Move it when that is done.", 409);
+        if (Releasing(s.Id)) throw new Refusal($"A release of {s.Name} is under way. Move it when that is done.", 409);
         if (c.IsRestoring(s.Id)) throw new Refusal($"{s.Name} is being restored. Move it when that is done.", 409);
         if (!Fits(s, from, to)) throw new Refusal($"{from.Name} has an {from.Facts.Arch} processor and {to.Name} {to.Facts.Arch}, and what {s.Name} stores or runs is made for one kind. Create it on {to.Name} and import its data there.", 409);
     }
@@ -29,6 +30,8 @@ public sealed class Mover(Control c)
     /// <summary>Database files and images that were built here belong to one kind of processor.</summary>
     private bool Fits(Service s, FleetNode from, FleetNode to) =>
         from.Facts.Arch == to.Facts.Arch || s.Kind == ServiceKind.App && c.Store.Deployments.Find(s.ActiveDeployment ?? "")?.Image?.StartsWith("adj/", StringComparison.Ordinal) != true;
+
+    private static IReadOnlyList<string> Keeps(Service s) => [.. s.Volumes.Select(v => v.Name), .. s.Source.Keeps ?? []];
 
     private FleetNode From(Service s) => s.ActiveDeployment is not null && c.Store.Nodes.Find(s.Placement.FirstOrDefault() ?? "") is { } n ? n : throw new Refusal($"{s.Name} is not running anywhere yet. Set its server with service.update node=….", 409);
 
@@ -56,16 +59,29 @@ public sealed class Mover(Control c)
             try { Check(s, to, old); }
             catch (Refusal e) { c.Watch.Open("move", id, Severity.Warning, $"{name} could not move to {to.Name}", e.Message, null); throw; } // it waited, so nobody may be listening any more
             var from = From(s);
+            var oldAt = s.OldCopy?.At;
             var there = c.Hub.IsConnected(from.Id); // going back to an old copy is most needed when it is not
             var before = old ? null : On(id, from.Id, s)?.State;
-            var back = true; // whether the old place is still the right one
+            var (back, handed, wayBack) = (true, false, ""); // back: whether the old place is still the right one
             c.Say(by, "move", name, $"Moving {name} from {from.Name} to {to.Name}. It works on while {to.Name} gets ready.");
             try
             {
-                s = Edit(id, x => x with { Moving = new Move(to.Id, x.Stopped, from.Id) });
                 var volumes = s.Volumes.Select(v => v.Name).ToList();
-                RunTask Task(string kind, int seconds) => new() { TaskId = Ids.New("task"), Kind = kind, ServiceId = id, Blob = blob, Volumes = volumes, Whole = true, TimeoutSeconds = seconds };
-                if (there && await c.Hub.Run(from.Id, Task("movable", 60), ct) is { Ok: false } no) throw new Refusal(no.Output, 409);
+                RunTask Task(string kind, int seconds, IReadOnlyList<string>? of = null) => new() { TaskId = Ids.New("task"), Kind = kind, ServiceId = id, Blob = blob, Volumes = of ?? volumes, Whole = true, TimeoutSeconds = seconds };
+                var roots = s.OldCopy?.Roots ?? [];
+                if (old && await c.Hub.Run(to.Id, Task("held", 60, roots), ct) is { Ok: false } lacks) // asked before anything is prepared there, because that would create what is missing
+                {
+                    if (lacks.ExitCode == 3) Edit(id, x => x with { OldCopy = null });
+                    throw new Refusal($"The old copy on {to.Name} cannot be used: {(lacks.ExitCode == 3 ? $"{lacks.Output} is gone" : lacks.Output)}", 409);
+                }
+                if (there)
+                {
+                    var can = await c.Hub.Run(from.Id, Task("movable", 60), ct);
+                    if (!can.Ok) throw new Refusal(can.Output, 409);
+                    roots = can.Output.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+                }
+                s = Edit(id, x => x with { Moving = new Move(to.Id, x.Stopped, from.Id) });
+                if (Releasing(id)) throw new Refusal("A release began at the same moment. Move it when that is done", 409);
                 await c.EnsureImageBlob(s, [to.Id]);
                 c.Planner.PushNow();
                 var asked = Stopwatch.StartNew(); // news from an earlier attempt may still be on its way
@@ -82,15 +98,22 @@ public sealed class Mover(Control c)
                 var behind = "";
                 if (copy.Ok)
                 {
+                    if (s.OldCopy?.Node == to.Id) s = Edit(id, x => x with { OldCopy = null }); // about to be overwritten
                     var put = await c.Hub.Run(to.Id, Task("restore", 3600), ct);
                     if (!put.Ok) throw new Refusal($"Its data could not be put on {to.Name}: {put.Output}", 500);
                     if (put.Output.StartsWith("Left behind", StringComparison.Ordinal)) behind = " " + put.Output;
                 }
 
+                if (!c.Hub.IsConnected(to.Id)) throw new Refusal($"{to.Name} went offline", 503);
+
                 // From here on the new place is the right one, unless it is certain that nobody has used it.
-                back = false;
-                s = Edit(id, x => x with { Placement = [to.Id], Leaving = [], Node = x.Node is null ? null : to.Id, Stopped = x.Moving!.WasStopped, Moving = x.Moving with { HandedOver = true } });
-                c.Planner.PushNow();
+                var earlier = s.OldCopy;
+                var reusable = (copy.Ok || old) && !roots.Any(r => r[0] == '@'); // Docker does not give volumes without a name back to a service that returns
+                (back, handed) = (false, true);
+                s = Edit(id, x => x with { Placement = [to.Id], Leaving = [], Node = x.Node is null ? null : to.Id, Stopped = x.Moving!.WasStopped, Moving = x.Moving with { HandedOver = true }, OldCopy = reusable ? new OldCopy(from.Id, at, roots, Keeps(x)) : null });
+                c.Remember(); // a control plane that is rebuilt has to know the new place, or it would start the old copy
+                wayBack = $"{(copy.Ok || old ? $" {from.Name} still has the copy of its data from {at:HH:mm} UTC." : "")}{(reusable ? " service.move with oldCopy=true goes back to that one." : "")}";
+                if (s.Stopped) c.Planner.PushNow();
                 var (up, used, trouble) = s.Stopped ? (true, false, "") : await Arrival(s, to, before, ct);
                 if (!up && !used)
                 {
@@ -98,23 +121,21 @@ public sealed class Mover(Control c)
                     c.Planner.PushNow();
                     await Until(() => On(id, to.Id, s) is { State: RunState.Stopped }, Halt, $"{trouble}. It could not be stopped there either", ct);
                     back = true;
+                    Edit(id, x => x with { OldCopy = earlier });
                     throw new Refusal(trouble, 500);
                 }
-                var reusable = (copy.Ok || old) && copy.Output != Node.NodeHost.Nameless;
-                Edit(id, x => x with { Moving = null, OldCopy = reusable ? new OldCopy(from.Id, at) : null });
+                Edit(id, x => x with { Moving = null });
                 c.Planner.PushNow();
-                c.Remember(); // a control plane that is rebuilt has to know the new place, or it would start the old copy
                 var kept = copy.Ok || old ? $" {from.Name} still has the copy of its data from {at:HH:mm} UTC." : "";
-                var back2 = reusable && !up ? " service.move with oldCopy=true goes back to that one." : "";
                 if (!up)
                 {
-                    var how = $"{name} is on {to.Name} now, but {trouble}. It stays there, because it may have new data already.{kept}{back2}";
+                    var how = $"{name} is on {to.Name} now, but {trouble}. It stays there, because it may have new data already.{wayBack}";
                     c.Watch.Open("move", id, Severity.Warning, $"{name} moved to {to.Name} and is not well", how, null);
                     c.Say(by, "moved", name, how);
                     return how;
                 }
                 c.Watch.Close("move", id);
-                var said = $"Moved {name} from {from.Name} to {to.Name}.{(copy.Ok ? $" It stood still for {Text.Span(still.Elapsed)} while {Text.Bytes(copy.Bytes)} travelled." : "")}{(old ? $" It uses the data that was there since {s.OldCopy!.At:HH:mm} UTC." : "")}{behind}{kept}";
+                var said = $"Moved {name} from {from.Name} to {to.Name}.{(copy.Ok ? $" It stood still for {Text.Span(still.Elapsed)} while {Text.Bytes(copy.Bytes)} travelled." : "")}{(old ? $" It uses the data that was there since {oldAt:HH:mm} UTC.{(there ? "" : $" If {from.Name} is only cut off, it goes on with its own copy until it is back.")}" : "")}{behind}{kept}";
                 c.Say(by, "moved", name, said);
                 return said;
             }
@@ -122,9 +143,12 @@ public sealed class Mover(Control c)
             {
                 Edit(id, x => (back ? x with { Placement = [from.Id], Leaving = [], Node = x.Node is null ? null : from.Id } : x) with { Stopped = x.Moving?.WasStopped ?? x.Stopped, Moving = null });
                 c.Planner.PushNow();
+                if (handed && back) c.Remember();
                 if (e is not Refusal) Log.Error("move", name, e);
                 var why = e is Refusal ? e.Message.TrimEnd().TrimEnd('.') : "Something broke on the way; the log says more";
-                why = back ? $"{why}. It goes on where it was, on {from.Name}, with all its data." : $"{why}. It stays on {to.Name}, because it may have new data already. {from.Name} still has the old copy.";
+                why = !back ? $"{why}. It stays on {to.Name}, because it may have new data already.{wayBack}"
+                    : handed && (s.Ports.Count > 0 || s.Kind == ServiceKind.Compose) ? $"{why}. It goes on where it was, on {from.Name}, with all its data. Should a part of it have stored anything on {to.Name} before it failed, that is still there, unused."
+                    : $"{why}. It goes on where it was, on {from.Name}, with all its data.";
                 c.Watch.Open("move", id, Severity.Warning, back ? $"{name} could not move to {to.Name}" : $"{name} moved to {to.Name} and is not well", why, null);
                 throw new Refusal(why, (e as Refusal)?.Status ?? 500);
             }
@@ -142,8 +166,11 @@ public sealed class Mover(Control c)
         var grace = TimeSpan.FromSeconds(s.Health.GraceSeconds);
         var used = false;
         (bool, bool, string)? end = null;
+        void Lost(string node) { if (node == to.Id) used = true; } // nobody saw what happened there meanwhile
+        c.Hub.Disconnected += Lost;
         try
         {
+            c.Planner.PushNow();
             await Until(() =>
             {
                 var now = On(s.Id, to.Id, s);
@@ -155,7 +182,8 @@ public sealed class Mover(Control c)
                 return end is not null;
             }, grace + TimeSpan.FromMinutes(5), "", ct);
         }
-        catch (Refusal) { end = (false, true, $"it has not answered there so far"); }
+        catch (Refusal) { end = (false, true, "it has not answered there so far"); }
+        finally { c.Hub.Disconnected -= Lost; }
         return end!.Value;
     }
 
@@ -177,11 +205,14 @@ public sealed class Mover(Control c)
         {
             c.Blobs.DeleteAll($"backup-{s.Id}-move-");
             Edit(s.Id, x => x with { Stopped = x.Moving!.WasStopped, Moving = null });
+            c.Remember();
             if (!s.Moving!.HandedOver) c.Watch.Open("move", s.Id, Severity.Warning, $"{s.Project}/{s.Name} did not move", "The control plane was restarted on the way. The service goes on where it was, with all its data. Move it again if you still want to.", null);
         }
     }
 
     private Service Edit(string id, Func<Service, Service> change) => c.Store.Services.Edit(id, change) ?? throw new Refusal("The service was deleted on the way.", 404);
+
+    private bool Releasing(string id) => c.Store.Deployments.All.Any(d => d.ServiceId == id && !Deployer.Terminal(d.Status));
 
     private WorkloadStatus? On(string id, string node, Service s) => c.Hub.StatusOf(id).Where(x => x.Node == node && x.Status.DeploymentId == s.ActiveDeployment).Select(x => x.Status).FirstOrDefault();
 

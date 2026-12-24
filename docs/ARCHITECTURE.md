@@ -74,7 +74,7 @@ In the third step the new place becomes the right one, because somebody may have
 if it plainly failed to start without ever answering. If it is half up, or its server falls silent, it stays, and an
 incident says so and when the old copy was made. Going back then is your decision, because it can cost what was written
 since: `service.move` with `oldCopy=true` starts it on the old copy and keeps the newer data where it is. That also works while the new
-server is dead. Neither server can be removed during a move, not even with `force`.
+server is dead; if it is only cut off, it goes on with its own copy until it hears of the change. Neither server can be removed during a move, not even with `force`.
 
 Folders of the server itself (`/srv/photos:/photos`) are not part of the copy, so a stack that uses one is refused before
 anything stops. Volumes without a name travel too. What an earlier version of the stack used and the current one does not

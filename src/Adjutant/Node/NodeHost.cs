@@ -294,7 +294,9 @@ public sealed class NodeHost : IAsyncDisposable
                 "exec" => await Exec(t, cts.Token),
                 "backup" => await WithData(Backup(t, cts.Token)),
                 "movable" => await Reconciler.Rooted(t.ServiceId!, cts.Token) is { Count: > 0 } r
-                    ? new TaskDone(t.TaskId, false, $"It keeps files in {string.Join(" and ", r)} of the server itself, and those would stay behind. Use a volume or a folder next to the compose file (./…) instead", 1) : new TaskDone(t.TaskId, true, "", 0),
+                    ? new TaskDone(t.TaskId, false, $"It keeps files in {string.Join(" and ", r)} of the server itself, and those would stay behind. Use a volume or a folder next to the compose file (./…) instead", 1)
+                    : new TaskDone(t.TaskId, true, string.Join('\n', (await Reconciler.DataOf(t.ServiceId!, t.Volumes, true, cts.Token)).Select(d => d.Name)), 0),
+                "held" => await Reconciler.Missing(t.ServiceId!, t.Volumes, cts.Token) is { Count: > 0 } m ? new TaskDone(t.TaskId, false, string.Join(" and ", m), 3) : new TaskDone(t.TaskId, true, "", 0),
                 "restore" => await WithData(Restore(t, cts.Token)),
                 "traffic" => new TaskDone(t.TaskId, true, Traffic(t), 0),
                 "restart" => await Restart(t, cts.Token),
@@ -381,7 +383,6 @@ public sealed class NodeHost : IAsyncDisposable
         var file = Path.Combine(_dataDir, "tmp", t.Blob!);
         Directory.CreateDirectory(Path.GetDirectoryName(file)!);
         double still = 0;
-        var nameless = false;
         try
         {
             if (t.Engine is not null && Engine.All.TryGetValue(t.Engine, out var engine))
@@ -396,7 +397,6 @@ public sealed class NodeHost : IAsyncDisposable
             {
                 var data = await Reconciler.DataOf(t.ServiceId!, t.Volumes, t.Whole, ct);
                 if (data.Count == 0) return new TaskDone(t.TaskId, false, NothingYet, 1);
-                nameless = data.Any(d => d.Name[0] == '@');
                 if (!await Docker.HasImage(Tools, ct)) await Docker.Pull(Tools, null, null, ct); // now, not while the service stands still
                 var need = await SizeOf(t.ServiceId!, data, ct);
                 var spare = Spare();
@@ -425,15 +425,13 @@ public sealed class NodeHost : IAsyncDisposable
             }
             var size = new FileInfo(file).Length;
             await _blobs.Put(t.Blob!, file, ct);
-            return new TaskDone(t.TaskId, true, nameless ? Nameless : "", 0, size, Still: still);
+            return new TaskDone(t.TaskId, true, "", 0, size, Still: still);
         }
         finally { File.Delete(file); }
     }
 
     private const string Tools = "alpine:3.22";
     public const string NothingYet = "It has not stored anything on this server yet.";
-    /// <summary>Docker cannot give such volumes back to a service that returns.</summary>
-    public const string Nameless = "Some of it is in volumes without a name.";
 
     private static async Task<long> Unpacked(string gz, CancellationToken ct)
     {

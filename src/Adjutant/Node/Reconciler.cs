@@ -754,6 +754,17 @@ public sealed class Reconciler(Docker docker, Runtimes runtimes, string dataDir,
         return found;
     }
 
+    /// <summary>What of an old copy is not here any more. A service must not start on the rest as if it were everything.</summary>
+    public async Task<List<string>> Missing(string serviceId, IReadOnlyList<string> roots, CancellationToken ct)
+    {
+        var stack = (await docker.Volumes($"com.docker.compose.project={StackName(serviceId)}", ct)).Select(v => v.Labels?.GetValueOrDefault("com.docker.compose.volume") ?? v.Name).ToHashSet();
+        var gone = new List<string>();
+        foreach (var r in roots)
+            if (r[0] == '~') { if (!Directory.Exists(Path.Combine(StackDir(serviceId), "files", r[1..]))) gone.Add($"the folder ./{r[1..]}"); }
+            else if (!stack.Contains(r) && !await docker.HasVolume(VolumeName(serviceId, r), ct)) gone.Add($"the volume '{r}'");
+        return gone;
+    }
+
     /// <summary>What failed here some time ago gets a new chance.</summary>
     private void Forgive(string serviceId) { _failed.TryRemove(serviceId, out _); _retry.TryRemove(serviceId, out _); }
 

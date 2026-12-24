@@ -435,6 +435,7 @@ public sealed class Docker : IDisposable
     public Task<DkNetwork[]> ManagedNetworks(CancellationToken ct = default) => Get($"/networks?filters={Filters(("label", "adj.managed=1"))}", Json.DkNetworkArray, ct);
     public async Task RemoveNetwork(string id, CancellationToken ct = default) => (await Send(HttpMethod.Delete, $"/networks/{id}", null, ct, HttpStatusCode.NotFound, HttpStatusCode.Forbidden, HttpStatusCode.Conflict)).Dispose();
     public async Task<DkVolume[]> Volumes(string label, CancellationToken ct = default) => (await Get($"/volumes?filters={Filters(("label", label))}", Json.DkVolumes, ct)).Volumes ?? [];
+    public async Task<bool> HasVolume(string name, CancellationToken ct = default) => (await Get($"/volumes?filters={Filters(("name", name))}", Json.DkVolumes, ct)).Volumes?.Any(v => v.Name == name) == true; // the filter also finds longer names
     public async Task RemoveVolume(string name, CancellationToken ct = default) => (await Send(HttpMethod.Delete, $"/volumes/{Uri.EscapeDataString(name)}", null, ct, HttpStatusCode.NotFound, HttpStatusCode.Conflict)).Dispose();
 
     public async IAsyncEnumerable<DkEvent> Events([EnumeratorCancellation] CancellationToken ct)

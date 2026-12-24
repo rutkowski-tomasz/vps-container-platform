@@ -354,6 +354,10 @@ test("a lost server: its services come up elsewhere, and it is welcome back", as
   await until("the newer data", async () => +(await rows()) === +had + 1, 60);
   await call("service.move", { service: "fleet/db", node: "vps2", oldCopy: true });
   await until("the older data", async () => (await rows()) === had, 60);
+  await until("vps3 to let go", async () => containers(3, "fleet-db") === "");
+  expect(on(3, `docker volume rm $(docker volume ls -q | grep ${(await service("fleet/db")).id.replace("svc_", "")})`).code).toBe(0); // somebody tidies up
+  expect(await call("service.move", { service: "fleet/db", node: "vps3", oldCopy: true }).then(() => "moved", (e) => e.message)).toMatch(/old copy on vps3 cannot be used: the volume 'data' is gone/);
+  expect([await home("fleet/db"), await rows()]).toEqual(["vps2", had]);
   expect((await call("incident.list")).data.some((i: any) => i.kind === "offline")).toBe(false);
   await until("the pinned service", async () => (await via(1, "pinned.fleet.localhost")).status === 200);
 }, T);

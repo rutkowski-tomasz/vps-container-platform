@@ -147,15 +147,23 @@ public sealed class Control : IAsyncDisposable
         foreach (var b in Store.Backups.All) if (b.Location?.StartsWith("local:", StringComparison.Ordinal) == true) keep.Add(b.Location[6..]);
         Blobs.Sweep(keep);
         Store.Housekeep();
-        if (ObjectStorage() is { } s3) await Recovery.Save(this, s3.Client, s3.Prefix, _stop.Token);
+        if (ObjectStorage() is not null) await SaveState(_stop.Token);
     }
 
-    public Task SaveState(CancellationToken ct) => ObjectStorage() is { } s3 ? Recovery.Save(this, s3.Client, s3.Prefix, ct) : throw new Refusal("Connect object storage first: backup.target", 409);
+    private readonly SemaphoreSlim _saving = new(1, 1);
+    private int _saveAsked;
+
+    public async Task SaveState(CancellationToken ct)
+    {
+        var s3 = ObjectStorage() ?? throw new Refusal("Connect object storage first: storage.set", 409);
+        await _saving.WaitAsync(ct); // they all use the same files
+        try { Volatile.Write(ref _saveAsked, 0); await Recovery.Save(this, s3.Client, s3.Prefix, ct); } finally { _saving.Release(); }
+    }
 
     /// <summary>Copies the state away now instead of tonight, if there is somewhere to copy it to.</summary>
     public void Remember()
     {
-        if (ObjectStorage() is null) return;
+        if (ObjectStorage() is null || Interlocked.Exchange(ref _saveAsked, 1) == 1) return; // one that waits its turn will save this too
         _ = Task.Run(async () => { try { await SaveState(_stop.Token); } catch (Exception e) when (e is not OperationCanceledException) { Log.Error("clock", "saving the state", e); } });
     }
 
