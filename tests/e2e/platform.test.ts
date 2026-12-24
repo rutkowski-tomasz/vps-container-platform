@@ -54,6 +54,10 @@ test("CLI exit codes tell scripts what happened", async () => {
   expect((await adj(["service.get", "service=no/such"])).code).toBe(1);
   expect((await adj(["service.create"])).code).not.toBe(0);
   expect((await adj(["frobnicate"])).code).toBe(2);
+  // Both ways to write arguments arrive the same, and a stray word is not swallowed.
+  expect((await adj(["service.list", "--project", "cli", "--json"])).out).toBe((await adj(["service.list", "project=cli", "--json"])).out);
+  expect((await adj(["project.create", "--name=cli-flags", "stray"])).err).toContain("'stray' does not belong to anything");
+  expect((await adj(["project.create", "--name"])).err).toContain("--name needs a value");
   const bad = await adj(["ls"], { token: "adj_wrong" });
   expect(bad.code).toBe(1);
   const t = (await call("token.create", { name: "cli-ci", scope: "read", askAbove: true })).data;
