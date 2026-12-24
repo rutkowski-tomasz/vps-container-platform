@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Net.Security;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
@@ -26,11 +27,21 @@ public sealed class Acme(Store store, Vault vault, Planner planner, Watch watch)
     {
         var c = new HttpClient(new HttpClientHandler
         {
-            // Only for a private CA such as Pebble in tests.
-            ServerCertificateCustomValidationCallback = Environment.GetEnvironmentVariable("ADJ_ACME_INSECURE") == "1" ? (_, _, _, _) => true : null,
+            // A private ACME directory (step-ca, Pebble) can bring its own root. It is trusted here and nowhere else.
+            ServerCertificateCustomValidationCallback = Environment.GetEnvironmentVariable("ADJ_ACME_CA") is { Length: > 0 } root ? (_, cert, chain, errors) => errors == SslPolicyErrors.None || errors == SslPolicyErrors.RemoteCertificateChainErrors && SignedBy(root, cert!, chain!) : null,
         }) { Timeout = TimeSpan.FromSeconds(30) };
         c.DefaultRequestHeaders.UserAgent.ParseAdd("adjutant/" + App.Version);
         return c;
+    }
+
+    private static bool SignedBy(string rootFile, X509Certificate2 cert, X509Chain sent)
+    {
+        using var chain = new X509Chain();
+        chain.ChainPolicy.TrustMode = X509ChainTrustMode.CustomRootTrust;
+        chain.ChainPolicy.CustomTrustStore.ImportFromPemFile(rootFile);
+        chain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
+        foreach (var e in sent.ChainElements) chain.ChainPolicy.ExtraStore.Add(e.Certificate);
+        return chain.Build(cert);
     }
 
     public static bool Eligible(string host) => host.Contains('.') && !host.StartsWith("*.", StringComparison.Ordinal) && !IPAddress.TryParse(host, out _) && !host.EndsWith(".localhost", StringComparison.Ordinal) && !host.EndsWith(".internal", StringComparison.Ordinal) && !host.EndsWith(".local", StringComparison.Ordinal);

@@ -18,7 +18,7 @@ public sealed partial class Actions
         Add("incident.resolve", Risk.Write, "Close a problem", A.IdArgs, (c, a) => { var i = _c.Store.Incidents.Get(a.Id); _c.Watch.Resolve(a.Id); return $"Resolved: {i.Title}."; });
 
         Add("approval.list", Risk.Read, "Actions agents are waiting for a human to allow", A.NoArgs, (c, _) => { var l = _c.Store.Approvals.All.Where(x => x.Status == ApprovalStatus.Pending && (c.Actor.Kind == ActorKind.Human || x.By.TokenId == c.Token?.Id)).OrderBy(x => x.CreatedAt).ToList(); return new Reply(l.Count == 0 ? "Nothing is waiting." : string.Join("\n", l.Select(x => $"{x.Id}  {x.By.Name}, {Text.Ago(x.CreatedAt)}: {x.Summary}")), J.Array(l, J.Wire.Approval)); });
-        Add("approval.get", Risk.Read, "The decision on an approval request, and the result if it ran", A.IdArgs, (c, a) => { var x = _c.Store.Approvals.Get(a.Id); if (c.Actor.Kind != ActorKind.Human && x.By.TokenId != c.Token?.Id) throw new Refusal("That request belongs to another token.", 403); return new Reply(x.Status == ApprovalStatus.Pending ? "Still waiting for a human." : $"{Text.Enum(x.Status)}{(x.DecidedBy is null ? "" : $" by {x.DecidedBy}")}.{(x.Result is null ? "" : "\n" + x.Result)}", J.Node(x, J.Wire.Approval)); });
+        Add("approval.get", Risk.Read, "The decision on an approval request, and the result if it ran", A.IdArgs, (c, a) => { var x = _c.Store.Approvals.Get(a.Id); if (c.Actor.Kind != ActorKind.Human && x.By.TokenId != c.Token?.Id) throw new Refusal("That request belongs to another token.", 403); return new Reply(x.Status == ApprovalStatus.Pending ? "Still waiting for a human." : $"{Text.Enum(x.Status)}{(x.DecidedBy is null ? "" : $" by {x.DecidedBy}")}.{(x.Result is null ? "" : "\n" + _c.Actions.ResultFor(x, c.Token?.Id))}", J.Node(x with { Result = _c.Actions.ResultFor(x, c.Token?.Id) }, J.Wire.Approval)); });
         Add("approval.decide", Risk.Destructive, "Allow or deny a waiting action. Humans only", A.DecideArgs, (c, a) => c.Actor.Kind == ActorKind.Human ? Decide(a.Id, a.Approve, c.Actor, c.Ct) : throw new Refusal("Only a signed-in person can decide this.", 403), fleet: true);
 
         Add("activity.list", Risk.Read, "Who did what, newest first", A.ActivityArgs, (c, a) => { var l = _c.Store.RecentActivity(Math.Clamp(a.Limit, 1, 200)).Where(x => a.Subject is null || x.Subject?.Contains(a.Subject, StringComparison.OrdinalIgnoreCase) == true).ToList(); return new Reply(string.Join("\n", l.Select(x => $"{Text.Ago(x.At),-9} {x.By.Name,-14} {x.Text}")), J.Array(l, J.Wire.Activity)); }, fleet: true);
@@ -30,7 +30,7 @@ public sealed partial class Actions
             var x = _c.Advisor.All().FirstOrDefault(x => x.Id == a.Id) ?? throw new Refusal("That suggestion no longer applies.", 404);
             if (x.Action is null) throw new Refusal("This one needs a person; there is no action to run.");
             using var doc = JsonDocument.Parse(x.Args?.ToJsonString() ?? "{}");
-            return await Invoke(x.Action, doc.RootElement, c.Actor, c.Token, c.Ct);
+            return await Invoke(x.Action, doc.RootElement, c.Actor, c.Token, c.Ct) with { Activity = "" }; // recorded by the action itself
         });
 
         Add("manifest.plan", Risk.Read, "Compare a desired project description with reality, without changing anything", A.ManifestArgs, (c, a) => { var p = Manifest.Plan(_c, c, a.Manifest, a.Prune); return new Reply(p.Describe(), new JsonObject { ["hash"] = p.Hash, ["changes"] = p.Steps.Count }); });
@@ -46,7 +46,7 @@ public sealed partial class Actions
                 done.Add(r.Text.Split('\n')[0]);
                 if (r.Failed) { done.Add("Stopped here because that step failed."); break; }
             }
-            return done.Count == 0 ? "Already up to date." : string.Join("\n", done);
+            return new Reply(done.Count == 0 ? "Already up to date." : string.Join("\n", done), null, "");
         });
         Add("manifest.export", Risk.Read, "Describe a project as a manifest you can keep in git. Secret values are left out", A.ExportArgs, (c, a) => { var m = Manifest.Export(_c, c.Project(a.Project)); return new Reply(m.ToJsonString(new JsonSerializerOptions(J.Wire.Options) { WriteIndented = true }), m); });
 

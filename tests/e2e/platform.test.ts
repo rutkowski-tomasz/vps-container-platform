@@ -97,6 +97,8 @@ test("a public hostname gets a certificate from an ACME CA by itself", async () 
   await Bun.write(`${tmp}/pebble.json`, JSON.stringify({ pebble: { listenAddress: "0.0.0.0:14000", managementListenAddress: "0.0.0.0:15000", certificate: "test/certs/localhost/cert.pem", privateKey: "test/certs/localhost/key.pem", httpPort: 8080, tlsPort: 8443, ocspResponderURL: "", externalAccountBindingRequired: false } }));
   expect(sh("docker", "run", "-d", "--name", "e2e-challtest", "--network", "host", "ghcr.io/letsencrypt/pebble-challtestsrv", "-defaultIPv4", "127.0.0.1", "-defaultIPv6", "", "-http01", "", "-https01", "", "-tlsalpn01", "", "-doh", "").code).toBe(0);
   expect(sh("docker", "run", "-d", "--name", "e2e-pebble", "--network", "host", "-e", "PEBBLE_VA_NOSLEEP=1", "-v", `${tmp}/pebble.json:/c.json:ro`, "ghcr.io/letsencrypt/pebble", "-config", "/c.json", "-dnsserver", "127.0.0.1:8053").code).toBe(0);
+  // Pebble's directory has a private root. $ADJ_ACME_CA points here; without the right file nothing below works.
+  sh("docker", "cp", "e2e-pebble:/test/certs/pebble.minica.pem", process.env.ADJ_ACME_CA!);
   await until("pebble", async () => sh("curl", "-sk", "https://127.0.0.1:14000/dir").out.includes("newOrder"));
   await call("settings.update", { acmeDirectory: "https://localhost:14000/dir", acmeEnabled: true });
   await call("service.create", { name: "web", project: "tls", image: "traefik/whoami", port: 80, domain: "tls.example.test" });

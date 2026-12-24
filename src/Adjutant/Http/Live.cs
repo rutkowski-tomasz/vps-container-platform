@@ -47,9 +47,19 @@ public sealed class Live
         c.Store.Approvals.Changed += (id, _) => Mark("approval", id);
         c.Store.Backups.Changed += (id, _) => Mark("backup", id);
         c.Hub.OnObserved += (_, o) => { foreach (var w in o.Workloads) Mark("service", w.ServiceId); };
-        c.Metrics.Sampled += (key, v) => { if (_clients.IsEmpty) return; _samples[key] = v; Arm(); };
+        c.Metrics.Sampled += (key, v) =>
+        {
+            if (_clients.IsEmpty) return;
+            _samples[key] = v;
+            // What is reserved on a node changes with its services, not with the node itself.
+            if (_committed.TryGetValue(key, out var shown) && c.Scheduler.Committed(key) is var now && Math.Abs(now - shown) > Math.Max(1, shown * 0.03)) _dirty[("node", key)] = 1;
+            Arm();
+        };
         c.Deployer.LogAppended += (id, text) => { foreach (var cl in _clients.Values) if (cl.Release == id) cl.Send(Message("log", o => { o["id"] = id; o["text"] = text; })); };
     }
+
+    private readonly ConcurrentDictionary<string, double> _committed = new();
+    private JsonNode Node(FleetNode n) { _committed[n.Id] = _c.Scheduler.Committed(n.Id); return _c.NodeView(n); }
 
     private static string Message(string type, Action<JsonObject> fill) { var o = new JsonObject { ["t"] = type }; fill(o); return o.ToJsonString(J.Wire.Options); }
 
@@ -67,13 +77,16 @@ public sealed class Live
     {
         "project" => J.Node(_c.Store.Projects.Find(id), J.Wire.Project!),
         "service" => _c.Store.Services.Find(id) is { } s ? _c.ServiceView(s) : null,
-        "node" => _c.Store.Nodes.Find(id) is { } n ? _c.NodeView(n) : null,
+        "node" => _c.Store.Nodes.Find(id) is { } n ? Node(n) : null,
         "release" => J.Node(_c.Store.Deployments.Find(id), J.Wire.Deployment!),
         "incident" => J.Node(_c.Store.Incidents.Find(id), J.Wire.Incident!),
         "approval" => J.Node(_c.Store.Approvals.Find(id), J.Wire.Approval!),
         "backup" => J.Node(_c.Store.Backups.Find(id), J.Wire.BackupRun!),
         _ => null,
     };
+
+    /// <summary>People see every request, a token only its own.</summary>
+    private static bool MaySee(Call call, Approval? a) => call.Actor.Kind == ActorKind.Human || a is not null && a.By.TokenId == call.Token?.Id;
 
     private string? ProjectOf(string kind, string id) => kind switch
     {
@@ -95,7 +108,7 @@ public sealed class Live
                 var view = View(kind, id);
                 var m = Message("put", o => { o["kind"] = kind; o["id"] = id; o["item"] = view; });
                 var project = ProjectOf(kind, id);
-                foreach (var c in _clients.Values) if (c.Sees(project)) c.Send(m);
+                foreach (var c in _clients.Values) if (c.Sees(project) && (kind != "approval" || MaySee(c.Call, _c.Store.Approvals.Find(id)))) c.Send(m);
             }
             if (_samples.IsEmpty) return;
             var values = new JsonObject();
@@ -118,11 +131,11 @@ public sealed class Live
             o["you"] = call.Actor.Name;
             o["services"] = new JsonArray([.. visible.Select(x => (JsonNode?)_c.ServiceView(x))]);
             o["projects"] = J.Array(s.Projects.All.Where(p => all || p.Name == call.Token!.Project), J.Wire.Project);
-            o["nodes"] = new JsonArray([.. (all ? s.Nodes.All : []).Select(n => (JsonNode?)_c.NodeView(n))]);
+            o["nodes"] = new JsonArray([.. (all ? s.Nodes.All : []).Select(n => (JsonNode?)Node(n))]);
             // Only what the bridge shows; the service page asks for its own history.
             o["releases"] = J.Array(s.Deployments.All.Where(d => ids.Contains(d.ServiceId)).OrderByDescending(d => d.CreatedAt).Take(60), J.Wire.Deployment);
             o["incidents"] = J.Array(all ? s.Incidents.All.Where(i => i.ResolvedAt is null) : [], J.Wire.Incident);
-            o["approvals"] = J.Array(all ? s.Approvals.All.Where(a => a.Status == ApprovalStatus.Pending) : [], J.Wire.Approval);
+            o["approvals"] = J.Array(s.Approvals.All.Where(a => a.Status == ApprovalStatus.Pending && MaySee(call, a)), J.Wire.Approval);
             o["activity"] = J.Array(all ? s.RecentActivity(40) : [], J.Wire.Activity);
         });
     }

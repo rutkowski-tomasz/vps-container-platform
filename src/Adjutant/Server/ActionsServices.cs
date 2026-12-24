@@ -9,11 +9,6 @@ public sealed partial class Actions
 {
     private static readonly ArgsJson A = ArgsJson.Default;
 
-    [GeneratedRegex("(?i)(secret|password|passwd|token|private|api_?key|access_?key|credential|_dsn$|database_url$|_key$)")]
-    private static partial Regex SecretName();
-    /// <summary>scheme://user:password@host</summary>
-    [GeneratedRegex(@"^[a-z][a-z0-9+.-]*://[^/\s:@]*:[^/\s@]+@", RegexOptions.IgnoreCase)]
-    private static partial Regex CarriesPassword();
 
     private void RegisterServices()
     {
@@ -34,15 +29,15 @@ public sealed partial class Actions
             var name = Ids.Slug(a.Name);
             var project = c.Project(a.Project);
             var source = a.Image is not null ? new Source { Type = SourceType.Image, Image = a.Image }
-                : a.Repo is not null ? new Source { Type = SourceType.Git, Repo = a.Repo, Branch = a.Branch, Path = a.Path, Credential = a.Credential }
+                : a.Repo is not null ? new Source { Type = SourceType.Git, Repo = CleanRepo(a.Repo), Branch = a.Branch, Path = a.Path, Credential = a.Credential }
                 : a.Upload ? new Source { Type = SourceType.Upload, Path = a.Path }
                 : throw new Refusal("Say where the service comes from: image, repo, or upload=true.");
             var s = NewService(project, name, ServiceKind.App, source);
             s = Merge(s, a);
             if (a.Domain != "none") s = s with { Domains = [new Domain { Host = Host(a.Domain, s), Generated = a.Domain is null }] };
             Save(s, project);
-            if (!a.Deploy || a.Upload) return new Reply($"Created {project}/{name}.{(a.Upload ? " Upload its source with `adj up`, or PUT a .tar.gz to /api/upload and pass the id to service.deploy." : "")}", _c.ServiceView(s));
-            return await Finish(c, _c.Deployer.Start(s, c.Actor, "Created"), a.Wait);
+            if (!a.Deploy || a.Upload) return new Reply($"Created {project}/{name}.{(a.Upload ? " Upload its source with `adj up`, or PUT a .tar.gz to /api/upload and pass the id to service.deploy." : "")}", _c.ServiceView(s), $"Created {project}/{name}.");
+            return await Finish(c, _c.Deployer.Start(s, c.Actor, "Created"), a.Wait, $"Created {project}/{name}.");
         });
 
         Add("service.update", Risk.Write, "Change configuration and roll it out. Unmentioned fields stay as they are", A.UpdateArgs, async (c, a) =>
@@ -50,17 +45,18 @@ public sealed partial class Actions
             var before = c.Service(a.Service);
             var after = Merge(before, a);
             if (a.Image is not null) after = after with { Source = after.Source with { Type = SourceType.Image, Image = a.Image } };
-            if (a.Repo is not null) after = after with { Source = after.Source with { Type = SourceType.Git, Repo = a.Repo } };
+            if (a.Repo is not null) after = after with { Source = after.Source with { Type = SourceType.Git, Repo = CleanRepo(a.Repo) } };
             if (a.Branch is not null || a.Path is not null || a.Credential is not null) after = after with { Source = after.Source with { Branch = a.Branch ?? after.Source.Branch, Path = a.Path ?? after.Source.Path, Credential = a.Credential ?? after.Source.Credential } };
             if (after.Volumes.Count > 0 && after.Replicas > 1) throw new Refusal("A service with volumes can only run one replica: its data lives on one node.");
             after = _c.Store.Services.Edit(before.Id, _ => after)!;
-            if (!a.Apply || before.ActiveDeployment is null) return $"Saved {after.Project}/{after.Name}. It takes effect with the next deployment.";
+            var did = $"Changed {Changes(a)} of {after.Project}/{after.Name}.";
+            if (!a.Apply || before.ActiveDeployment is null) return new Reply($"Saved {after.Project}/{after.Name}. It takes effect with the next deployment.", null, did);
             var rebuild = after.Build != before.Build || after.Source != before.Source && a.Image is null;
-            if (rebuild) return await Finish(c, _c.Deployer.Start(after, c.Actor, "Build settings changed"), a.Wait);
+            if (rebuild) return await Finish(c, _c.Deployer.Start(after, c.Actor, "Build settings changed"), a.Wait, did);
             var replace = a.Env is not null || a.Port is not null || a.MemoryMb is not null || a.Cpu is not null || a.Volumes is not null || a.PublishPorts is not null || a.HealthPath is not null || a.Command is not null || a.Image is not null || a.Node is not null;
-            if (!replace) { Reschedule(after, before); return $"Updated {after.Project}/{after.Name}."; }
+            if (!replace) { Reschedule(after, before); return new Reply($"Updated {after.Project}/{after.Name}.", null, did); }
             var current = _c.Store.Deployments.Find(before.ActiveDeployment);
-            return await Finish(c, _c.Deployer.Start(after, c.Actor, "Configuration changed", reuse: a.Image is null ? current : null), a.Wait);
+            return await Finish(c, _c.Deployer.Start(after, c.Actor, "Configuration changed", reuse: a.Image is null ? current : null), a.Wait, did);
         });
 
         Add("service.deploy", Risk.Write, "Build and release the current source. The old release keeps serving until the new one is healthy", A.DeployArgs, async (c, a) =>
@@ -71,7 +67,7 @@ public sealed partial class Actions
                 var image = a.Image.Contains('/') || a.Image.Contains(':') ? a.Image : Node.Docker.SplitImage(s.Source.Image ?? throw new Refusal("This service is not image-based.")).Name + ":" + a.Image;
                 s = _c.Store.Services.Edit(s.Id, x => x with { Source = x.Source with { Type = SourceType.Image, Image = image } })!;
             }
-            return await Finish(c, _c.Deployer.Start(s, c.Actor, a.Ref is null ? "Deployed by hand" : $"Deployed {a.Ref}", a.Ref, upload: a.Upload), a.Wait);
+            return await Finish(c, _c.Deployer.Start(s, c.Actor, a.Ref is null ? "Deployed by hand" : $"Deployed {a.Ref}", a.Ref, upload: a.Upload), a.Wait, $"Started a release of {s.Project}/{s.Name}{(a.Image ?? a.Ref) switch { null => "", var w => $" from {w}" }}.");
         });
 
         Add("service.rollback", Risk.Write, "Return to an earlier release. Uses the kept image, so nothing is rebuilt", A.RollbackArgs, async (c, a) =>
@@ -81,7 +77,7 @@ public sealed partial class Actions
             var good = _c.Store.Deployments.All.Where(d => d.ServiceId == s.Id && d.Status == DeployStatus.Live && d.Id != current?.Id && (d.Image, d.Site) != (current?.Image, current?.Site)).OrderByDescending(d => d.Number).ToList();
             var target = a.Release is { } n ? _c.Store.Deployments.All.FirstOrDefault(d => d.ServiceId == s.Id && d.Number == n) ?? throw new Refusal($"There is no release {n}.", 404) : good.FirstOrDefault(d => d.Number < (current?.Number ?? int.MaxValue)) ?? throw new Refusal("There is no earlier release with a different image to return to.", 409);
             if (target.Image is null && target.Site is null) throw new Refusal($"Release {target.Number} never produced an image.", 409);
-            return await Finish(c, _c.Deployer.Start(s, c.Actor, $"Rolled back to release {target.Number}", reuse: target), a.Wait);
+            return await Finish(c, _c.Deployer.Start(s, c.Actor, $"Rolled back to release {target.Number}", reuse: target), a.Wait, $"Rolled {s.Project}/{s.Name} back to release {target.Number}.");
         });
 
         Add("service.restart", Risk.Write, "Restart containers one at a time", A.ServiceArgs, async (c, a) =>
@@ -96,7 +92,7 @@ public sealed partial class Actions
         Add("service.start", Risk.Write, "Start a stopped service, or wake a sleeping one", A.ServiceArgs, async (c, a) =>
         {
             var s = c.Service(a.Service);
-            if (s.ActiveDeployment is null) return await Finish(c, _c.Deployer.Start(s, c.Actor, "Started"), true);
+            if (s.ActiveDeployment is null) return await Finish(c, _c.Deployer.Start(s, c.Actor, "Started"), true, $"Started {s.Project}/{s.Name}.");
             var wake = !s.Stopped && _c.Hub.Summary(s).State == RunState.Asleep;
             _c.Store.Services.Edit(s.Id, x => x with { Stopped = false });
             _c.Planner.Push();
@@ -157,7 +153,7 @@ public sealed partial class Actions
             if (s.Kind == ServiceKind.Static) throw new Refusal("A static site has no container to run commands in.");
             var node = s.Placement.FirstOrDefault() ?? throw new Refusal("The service is not placed on a node yet.", 409);
             var r = await _c.Hub.Run(node, new RunTask { TaskId = Ids.New("task"), Kind = "exec", ServiceId = s.Id, Command = a.Command, Engine = a.Container, TimeoutSeconds = Math.Clamp(a.TimeoutSeconds, 1, 600) }, c.Ct);
-            return new Reply($"exit {r.ExitCode}\n{r.Output}".TrimEnd(), new JsonObject { ["exitCode"] = r.ExitCode, ["output"] = r.Output });
+            return new Reply($"exit {r.ExitCode}\n{r.Output}".TrimEnd(), new JsonObject { ["exitCode"] = r.ExitCode, ["output"] = r.Output }, $"Ran {Program(a.Command)} inside {s.Project}/{s.Name}{(r.ExitCode == 0 ? "" : $", which ended with exit code {r.ExitCode}")}.");
         });
 
         Add("service.diagnose", Risk.Read, "Collect everything needed to explain a problem: state, last failure, incidents, errors, metrics, logs", A.ServiceArgs, async (c, a) => new Reply(await Diagnose(c, c.Service(a.Service))));
@@ -186,7 +182,7 @@ public sealed partial class Actions
             _c.Store.Services.Edit(s.Id, x => x with { Domains = [.. x.Domains.Where(o => o.Host != host || o.PathPrefix != path), d] });
             _c.DomainsChanged();
             var ips = string.Join(" or ", _c.Store.Nodes.All.Where(n => n.Ip.Length > 0).Select(n => n.Ip));
-            return $"{host} now leads to {s.Project}/{s.Name}.{(_c.Store.Settings.DnsZoneId is null && ips.Length > 0 ? $" Point its DNS A record at {ips}." : "")}";
+            return new Reply($"{host} now leads to {s.Project}/{s.Name}.{(_c.Store.Settings.DnsZoneId is null && ips.Length > 0 ? $" Point its DNS A record at {ips}." : "")}", null, $"{host} now leads to {s.Project}/{s.Name}.");
         });
 
         Add("domain.remove", Risk.Write, "Remove a hostname from a service", A.DomainArgs, (c, a) =>
@@ -205,7 +201,7 @@ public sealed partial class Actions
             _c.Store.Services.Edit(s.Id, x => x with { Jobs = [.. x.Jobs.Where(j => j.Name != a.Name), new CronJob { Name = a.Name, Schedule = a.Schedule, Command = a.Command, Paused = a.Paused, LastRun = x.Jobs.FirstOrDefault(j => j.Name == a.Name)?.LastRun }] });
             return $"Job '{a.Name}' on {s.Project}/{s.Name} {(a.Paused ? "is paused" : $"runs next at {next:yyyy-MM-dd HH:mm} UTC")}.";
         });
-        Add("job.run", Risk.Write, "Run a scheduled command now", A.JobRefArgs, async (c, a) => { var s = c.Service(a.Service); var j = s.Jobs.FirstOrDefault(j => j.Name == a.Name) ?? throw new Refusal($"No job '{a.Name}'. This service has: {string.Join(", ", s.Jobs.Select(x => x.Name))}.", 404); var r = await _c.RunJob(s, j, c.Ct); return $"exit {r.ExitCode}\n{r.Output}".TrimEnd(); });
+        Add("job.run", Risk.Write, "Run a scheduled command now", A.JobRefArgs, async (c, a) => { var s = c.Service(a.Service); var j = s.Jobs.FirstOrDefault(j => j.Name == a.Name) ?? throw new Refusal($"No job '{a.Name}'. This service has: {string.Join(", ", s.Jobs.Select(x => x.Name))}.", 404); var r = await _c.RunJob(s, j, c.Ct); return new Reply($"exit {r.ExitCode}\n{r.Output}".TrimEnd(), null, $"Ran job '{j.Name}' of {s.Project}/{s.Name}{(r.ExitCode == 0 ? "" : $", which ended with exit code {r.ExitCode}")}."); });
         Add("job.delete", Risk.Write, "Delete a scheduled command", A.JobRefArgs, (c, a) => { var s = c.Service(a.Service); _c.Store.Services.Edit(s.Id, x => x with { Jobs = [.. x.Jobs.Where(j => j.Name != a.Name)] }); return $"Deleted job '{a.Name}'."; });
 
         Add("deployment.list", Risk.Read, "Releases of a service, newest first", A.ServiceArgs, (c, a) =>
@@ -225,6 +221,9 @@ public sealed partial class Actions
     }
 
     // ── Helpers ─────────────────────────────────────────────────────────────
+
+    /// <summary>A token inside the address would be shown to everybody who can see the service.</summary>
+    private static string CleanRepo(string repo) => Uri.TryCreate(repo, UriKind.Absolute, out var u) && u.UserInfo.Length > 0 && u.Scheme is "http" or "https" ? throw new Refusal("Leave the credential out of the repository address. Store it with secret.set and name it in 'credential'.") : repo;
 
     private Service NewService(string project, string name, ServiceKind kind, Source source)
     {
@@ -270,7 +269,7 @@ public sealed partial class Actions
             var i = next.FindIndex(e => e.Key == key);
             if (value is null) { if (i >= 0) next.RemoveAt(i); continue; }
             // Sealed by name, unless it merely points at a neighbour and holds no secret itself.
-            var secret = i >= 0 && next[i].Secret || (SecretName().IsMatch(key) || CarriesPassword().IsMatch(value)) && !value.StartsWith("${{", StringComparison.Ordinal);
+            var secret = i >= 0 && next[i].Secret || Redaction.IsSecret(key, value);
             var v = new EnvVar { Key = key, Value = secret ? _c.Vault.Seal(value) : value, Secret = secret };
             if (i >= 0) next[i] = v; else next.Add(v);
         }
@@ -315,8 +314,28 @@ public sealed partial class Actions
         _c.Planner.Push();
     }
 
-    private async Task<Reply> Finish(Call c, Deployment d, bool wait)
+    /// <summary>The program only: arguments of a command line are a common place for passwords.</summary>
+    private static string Program(string command)
     {
+        var word = command.Split([' ', '\n', '\t', ';', '|', '&'], StringSplitOptions.RemoveEmptyEntries).FirstOrDefault(w => !w.Contains('=')) ?? "a command";
+        return word.Length <= 60 && word.All(ch => char.IsAsciiLetterOrDigit(ch) || ch is '/' or '.' or '-' or '_') ? word : "a command";
+    }
+
+    private static string Changes(UpdateArgs a)
+    {
+        var l = new List<string>();
+        void Add(bool set, string what) { if (set && !l.Contains(what)) l.Add(what); }
+        Add(a.Image is not null, "the image"); Add(a.Repo is not null || a.Branch is not null || a.Path is not null || a.Credential is not null, "the source");
+        Add(a.Env is not null, "variables"); Add(a.MemoryMb is not null, "memory"); Add(a.Cpu is not null, "CPU"); Add(a.Replicas is not null, "replicas"); Add(a.Port is not null || a.PublishPorts is not null, "ports");
+        Add(a.Volumes is not null, "volumes"); Add(a.HealthPath is not null || a.GraceSeconds is not null, "the health check"); Add(a.SleepAfterMinutes is not null, "sleep"); Add(a.Node is not null, "the server");
+        Add(a.Command is not null || a.Dockerfile is not null || a.InstallCommand is not null || a.BuildCommand is not null || a.StartCommand is not null || a.OutputDir is not null, "build settings");
+        Add(a.AutoDeploy is not null, "automatic releases"); Add(a.Previews is not null, "previews");
+        return l.Count == 0 ? "nothing" : l.Count == 1 ? l[0] : string.Join(", ", l[..^1]) + " and " + l[^1];
+    }
+
+    private async Task<Reply> Finish(Call c, Deployment d, bool wait, string did)
+    {
+        c.Note(did); // the release itself is recorded when it ends
         if (wait)
         {
             using var limit = CancellationTokenSource.CreateLinkedTokenSource(c.Ct);
@@ -335,7 +354,7 @@ public sealed partial class Actions
             DeployStatus.Cancelled => $"{name} release {d.Number} was cancelled.",
             _ => $"{name} release {d.Number} is {Text.Enum(d.Status)}. Follow it with deployment.log id={d.Id}.",
         };
-        return new Reply(text, new JsonObject { ["deployment"] = J.Node(d, J.Wire.Deployment), ["ok"] = d.Status != DeployStatus.Failed });
+        return new Reply(text, new JsonObject { ["deployment"] = J.Node(d, J.Wire.Deployment), ["ok"] = d.Status != DeployStatus.Failed }, "");
     }
 
     private static TimeSpan Window(string w) => w.Length > 1 && double.TryParse(w[..^1], out var n) && n > 0 ? w[^1] switch { 'm' => TimeSpan.FromMinutes(n), 'h' => TimeSpan.FromHours(n), 'd' => TimeSpan.FromDays(Math.Min(n, 90)), _ => TimeSpan.FromHours(1) } : throw new Refusal("The window looks like 15m, 6h or 7d.");
