@@ -5,7 +5,7 @@ import { call, edge, sh, until } from "./lib";
 const T = 120_000, reg = "127.0.0.1:9905", image = `${reg}/shop/app`, svc = "img/app";
 const drop = async () => { await call("service.delete", { service: svc, deleteData: true }).catch(() => {}); sh("docker", "rm", "-f", "e2e-registry"); };
 beforeAll(drop, T); afterAll(drop, T);
-const push = (from: string) => { sh("docker", "tag", from, `${image}:latest`); const r = sh("docker", "push", "-q", `${image}:latest`); expect(r.code).toBe(0); sh("docker", "rmi", `${image}:latest`); };
+const push = (from: string) => { if (sh("docker", "image", "inspect", from).code) expect(sh("docker", "pull", "-q", from).code).toBe(0); sh("docker", "tag", from, `${image}:latest`); const r = sh("docker", "push", "-q", `${image}:latest`); expect(r.code).toBe(0); sh("docker", "rmi", `${image}:latest`); };
 const body = async () => (await edge("img.localhost")).text();
 
 test("deploying a moved tag brings the new image, rolling back the old one, and a dead registry stops neither", async () => {

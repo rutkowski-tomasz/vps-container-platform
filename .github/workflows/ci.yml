@@ -92,7 +92,7 @@ jobs:
       # The program looks after Docker and cgroups, so it runs as root here as it does on a server.
       - run: sudo -E env "PATH=$PATH" LIMIT=600 tests/e2e/run.sh test ${{ matrix.suites }}
       - if: failure()
-        run: sudo tail -n 150 /tmp/adj-e2e/*.log
+        run: sudo sh -c 'tail -n 150 /tmp/adj-e2e/*.log'
 
   ui:
     needs: publish

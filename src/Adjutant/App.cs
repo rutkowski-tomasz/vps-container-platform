@@ -77,13 +77,15 @@ public static class App
         if (inherited.TryGetValue("link", out var link)) node.LinkSocket = new System.Net.Sockets.SafeSocketHandle((nint)link, true);
 
         app.UseWebSockets(new WebSocketOptions { KeepAliveInterval = TimeSpan.FromSeconds(20), KeepAliveTimeout = TimeSpan.FromSeconds(20) });
+        // Apps are served from the last known plan at once; the control room answers when it knows its own server again.
+        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         app.Run(async ctx =>
         {
             // Open WebSockets would hold up a restart until the timeout; their clients reconnect anyway.
             if (ctx.WebSockets.IsWebSocketRequest) ctx.RequestAborted = CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted, app.Lifetime.ApplicationStopping).Token;
-            if (panel is not null && ctx.Connection.LocalPort == o.Panel) { await panel.Handle(ctx); return; }
+            if (panel is not null && ctx.Connection.LocalPort == o.Panel) { await ready.Task.WaitAsync(ctx.RequestAborted); await panel.Handle(ctx); return; }
             if (await edge.Handle(ctx)) return;
-            if (panel is not null) await panel.Handle(ctx);
+            if (panel is not null) { await ready.Task.WaitAsync(ctx.RequestAborted); await panel.Handle(ctx); }
             else ctx.Response.Redirect(membership!.Url, false);
         });
 
@@ -92,6 +94,7 @@ public static class App
         if (control is not null)
         {
             await control.Start(stop.Token);
+            ready.SetResult();
             Log.Info("adj", $"control plane {Version} at {control.PanelUrl()}");
             if (panel!.Auth.SetupToken is { } code) Log.Info("adj", $"finish the setup at {control.PanelUrl()}/#setup={code}");
         }
