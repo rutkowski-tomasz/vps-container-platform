@@ -1,5 +1,5 @@
-import { createSignal } from "solid-js";
-import { act, fleet, get, go, link, say } from "./state";
+import { createEffect, createRoot, createSignal } from "solid-js";
+import { act, alarm, fleet, get, go, link, say } from "./state";
 import type { Answer } from "./types";
 import type { Mode } from "./reactor";
 
@@ -77,3 +77,6 @@ export async function listen() {
 }
 
 export const suggestions = () => (Object.keys(fleet.services).length ? ["what needs attention", "show me the costs", "why is it slow", "logs of api"] : ["deploy traefik/whoami", "add a postgres database"]);
+
+// It speaks up on its own only about trouble, and only when it was asked to talk.
+createRoot(() => createEffect(() => { const i = alarm(); if (i && aloud()) speak(`${i.title}. ${i.detail}`); }));

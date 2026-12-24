@@ -64,11 +64,13 @@ export function Charts(p: { subject: string; charts: [string, Line[], number?][]
   const off = onSample((at, v) => { const now = v[p.subject]; if (!now || windows[win()] > 3600) return; setS((o) => { if (at <= (o.t.at(-1) ?? 0)) return o; const from = at - windows[win()]; const cut = Math.max(0, o.t.findIndex((t) => t >= from)); return { t: [...o.t.slice(cut), at], v: now.map((x, i) => [...(o.v[i] ?? []).slice(cut), x]) }; }); setTo(Date.now() / 1000); });
   const again = setInterval(() => { if (!document.hidden && windows[win()] > 3600) void load(); }, 120_000);
   onCleanup(() => { off(); clearInterval(again); });
+  // A young service does not fill the window yet, so its axis starts where its measurements do.
+  const from = () => { const wide = to() - windows[win()], first = s().t[0] ?? wide; return first - wide > windows[win()] * 0.2 ? Math.min(first, to() - 60) : wide; };
   const rows = createMemo(() => { const t = s().t, step = Math.max(1, Math.ceil(t.length / 24)); return t.flatMap((_, i) => (i % step === 0 || i === t.length - 1 ? [i] : [])).reverse(); });
   return <section class="sect">
     <div class="head"><h2>Over time</h2><div class="seg" role="group" aria-label="Time window"><For each={Object.keys(windows)}>{(k) => <button type="button" aria-pressed={win() === k} onClick={() => setWin(k)}>{k}</button>}</For></div></div>
     <Show when={!err()} fallback={<p class="bad">{err()}</p>}><Show when={s().t.length > 1} fallback={<p class="empty">{old() ? "Reading measurements…" : "No measurements in this window yet."}</p>}>
-      <div classList={{ charts: true, old: old() }}><For each={p.charts}>{([title, lines, min]) => <Chart title={title} lines={lines} s={s()} max={Math.max(min ?? 0, p.caps?.[title] ?? 0)} from={to() - windows[win()]} to={to()} hover={hover()} setHover={setHover} />}</For></div>
+      <div classList={{ charts: true, old: old() }}><For each={p.charts}>{([title, lines, min]) => <Chart title={title} lines={lines} s={s()} max={Math.max(min ?? 0, p.caps?.[title] ?? 0)} from={from()} to={to()} hover={hover()} setHover={setHover} />}</For></div>
       <details><summary>Show the numbers as a table</summary><div class="wide"><table class="table"><thead><tr><th>Time</th><For each={p.charts}>{([t, l]) => <For each={l}>{(x) => <th class="r">{t}{l.length > 1 ? `, ${x.name}` : ""}</th>}</For>}</For></tr></thead><tbody><For each={rows()}>{(i) => <tr><td>{new Date(s().t[i] * 1000).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}</td><For each={p.charts}>{([, l]) => <For each={l}>{(x) => <td class="r">{typeof s().v[x.col]?.[i] === "number" ? x.fmt(s().v[x.col][i]!) : ""}</td>}</For>}</For></tr>}</For></tbody></table></div></details>
     </Show></Show>
   </section>;

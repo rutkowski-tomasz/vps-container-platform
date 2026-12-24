@@ -26,7 +26,7 @@ function AddServer() {
   const before = Object.keys(fleet.nodes), joined = () => nodes().find((n) => !before.includes(n.id) && n.status === "online");
   return <div class="page"><h1>Add a server</h1>
     <section class="sect"><h2>One you already have</h2><p class="dim">Any Linux server with a public or private network works, from any provider. The server calls home, so it needs no open SSH port.</p>
-      <Show when={command()} fallback={<Form action="node.join" save="Get the command" done={(r) => setCommand(r.data.command)}><div class="two"><Field label="Name" hint="Leave empty to use its hostname"><input name="name" /></Field><Field label="Price per month"><input name="monthlyCost" type="number" step="0.01" min="0" /></Field></div></Form>}>
+      <Show when={command()} fallback={<Form action="node.join" quiet save="Get the command" done={(r) => setCommand(r.data.command)}><div class="two"><Field label="Name" hint="Leave empty to use its hostname"><input name="name" /></Field><Field label="Price per month"><input name="monthlyCost" type="number" step="0.01" min="0" /></Field></div></Form>}>
         <p>Run this as root on the new server. It works once, within an hour.</p><Snippet text={command()} /><Show when={joined()} fallback={<p class="state"><span class="dot starting" />Waiting for it to call…</p>}>{(n) => <p>{n().name} is in. <a href={`#/node/${n().id}`}>See it</a></p>}</Show></Show></section>
     <section class="sect"><h2>A new one from Hetzner</h2><Switch>
       <Match when={!settings.loading && !rent()}><p class="dim">Save a Hetzner Cloud key and Adjutant orders, sets up and cancels servers for you.</p><div class="row"><a class="btn" href="#/settings/connections">Connect Hetzner</a></div></Match>

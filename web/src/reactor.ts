@@ -24,9 +24,10 @@ export class Reactor {
   private nodes: Node[] = []; private services: Service[] = []; private releasing = new Set<string>();
   private still = matchMedia("(prefers-reduced-motion: reduce)");
   private stop: (() => void)[] = [];
+  private drag?: { id: string; x: number; y: number; far: boolean; ring: number };
   hover: Hit; selected: Hit; mode: Mode = "idle"; level = 0; docked = false;
 
-  constructor(private canvas: HTMLCanvasElement, private onHover: (h: Hit) => void) {
+  constructor(private canvas: HTMLCanvasElement, private onHover: (h: Hit) => void, private onOpen: (h: Hit) => void, private onMove: (service: string, node: string) => void) {
     this.g = canvas.getContext("2d")!;
     const ro = new ResizeObserver(() => this.resize()); ro.observe(canvas);
     const io = new IntersectionObserver((e) => { this.visible = e[0].isIntersecting; if (this.visible) this.wake(); }); io.observe(canvas);
@@ -34,7 +35,18 @@ export class Reactor {
     scheme.addEventListener("change", theme);
     const back = () => { if (!document.hidden) this.wake(); };
     document.addEventListener("visibilitychange", back);
-    const move = (e: PointerEvent) => this.point(this.at(e)), leave = () => this.point(undefined);
+    // A click opens; dragging a service onto another ring moves it to that server. Touch keeps scrolling the page.
+    const down = (e: PointerEvent) => { const h = this.at(e); if (h?.kind === "service" && e.button === 0 && e.pointerType !== "touch") { this.drag = { id: h.id, x: e.clientX, y: e.clientY, far: false, ring: -1 }; canvas.setPointerCapture(e.pointerId); } };
+    const move = (e: PointerEvent) => {
+      const d = this.drag; if (!d) return this.point(this.at(e));
+      if (!d.far && Math.hypot(e.clientX - d.x, e.clientY - d.y) < 7) return;
+      const [x, y] = this.xy(e), r = Math.hypot(x, y); d.far = true; d.x = x; d.y = y; canvas.style.cursor = "grabbing";
+      const i = this.rings.findIndex((g) => r <= g.r1 + 7 && r >= g.r0 - 7), s = this.services.find((s) => s.id === d.id); d.ring = i >= 0 && s && !s.placement.includes(this.rings[i].id) && !this.rings[i].offline ? i : -1; this.paint(performance.now());
+    };
+    const up = () => { const d = this.drag; this.drag = undefined; if (!d?.far) return; this.dragged = true; canvas.style.cursor = ""; if (d.ring >= 0) this.onMove(d.id, this.rings[d.ring].id); this.draw(); };
+    const click = (e: MouseEvent) => { if (this.dragged) { this.dragged = false; return; } this.onOpen(this.at(e)); };
+    const leave = () => { if (!this.drag) this.point(undefined); };
+    canvas.addEventListener("pointerdown", down); canvas.addEventListener("pointerup", up); canvas.addEventListener("pointercancel", up); canvas.addEventListener("click", click);
     canvas.addEventListener("pointermove", move); canvas.addEventListener("pointerleave", leave);
     this.stop.push(() => { ro.disconnect(); io.disconnect(); scheme.removeEventListener("change", theme); document.removeEventListener("visibilitychange", back); canvas.removeEventListener("pointermove", move); canvas.removeEventListener("pointerleave", leave); cancelAnimationFrame(this.raf); this.raf = -1; });
     this.theme();
@@ -98,14 +110,15 @@ export class Reactor {
     this.goal = goal;
   }
 
-  private at(e: PointerEvent): Hit {
-    const b = this.canvas.getBoundingClientRect(), x = e.clientX - b.left - b.width / 2, y = e.clientY - b.top - b.height / 2, r = Math.hypot(x, y);
+  private dragged = false;
+  private xy(e: MouseEvent) { const b = this.canvas.getBoundingClientRect(); return [e.clientX - b.left - b.width / 2, e.clientY - b.top - b.height / 2] as const; }
+  private at(e: MouseEvent): Hit {
+    const [x, y] = this.xy(e), r = Math.hypot(x, y);
     const i = this.rings.findIndex((g) => r <= g.r1 + 4 && r >= g.r0 - 4); if (i < 0) return;
     let a = Math.atan2(y, x); if (a < TOP) a += TAU;
     for (const c of this.arcs.values()) if (c.ring === i && a >= c.a0 - 0.01 && a <= c.a1 + 0.01) return { kind: "service", id: c.id };
     return { kind: "node", id: this.rings[i].id };
   }
-  pick(e: MouseEvent) { return this.at(e as PointerEvent); }
   point(h: Hit) { if (h?.id === this.hover?.id) return; this.hover = h; this.canvas.style.cursor = h ? "pointer" : ""; this.onHover(h); this.draw(); }
   set(o: Partial<Pick<Reactor, "mode" | "selected" | "docked">>) { Object.assign(this, o); if (this.docked) this.sparks = []; this.wake(); this.draw(); }
 
@@ -168,7 +181,19 @@ export class Reactor {
     g.strokeStyle = this.ink; g.lineCap = "round"; g.lineWidth = 1.5;
     for (const s of this.sparks) { const c = Math.cos(s.a), n = Math.sin(s.a), far = this.R + 26; g.globalAlpha = Math.min(0.85, (far - s.r) / 14); g.beginPath(); g.moveTo(c * s.r, n * s.r); g.lineTo(c * Math.min(far, s.r + 9), n * Math.min(far, s.r + 9)); g.stroke(); }
     this.drawCore(t);
+    if (this.drag?.far) this.drawDrag(this.drag);
     g.restore();
+  }
+
+  private drawDrag(d: { id: string; x: number; y: number; ring: number }) {
+    const g = this.g, s = this.services.find((x) => x.id === d.id), to = this.rings[d.ring]; if (!s) return;
+    g.fillStyle = g.strokeStyle = this.ink; g.lineWidth = 2;
+    if (to) {
+      const a = Math.atan2(d.y, d.x), half = ((s.kind === "static" ? 48 : s.memoryMb) / to.capMb) * to.sweep / 2; g.globalAlpha = 0.9; this.band(to.r0 - 2, to.r1 + 2, to.start, to.start + to.sweep); g.stroke();
+      g.globalAlpha = 0.8; this.band(to.r0, to.r1, a - half, a + half); g.fill();
+    }
+    const text = to ? `${s.name} to ${to.name}` : s.name; g.font = this.font(13); const w = g.measureText(text).width + 22;
+    g.globalAlpha = 1; g.beginPath(); g.roundRect(d.x + 14, d.y + 10, w, 28, 7); g.fill(); g.fillStyle = this.light ? "#fff" : this.ground; g.textAlign = "left"; g.textBaseline = "middle"; g.fillText(text, d.x + 25, d.y + 24.5);
   }
 
   private drawFace() {

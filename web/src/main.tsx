@@ -20,23 +20,29 @@ function Dial(p: { docked: boolean }) {
   let canvas!: HTMLCanvasElement, r: Reactor | undefined;
   const [hover, setHover] = createSignal<Hit>();
   const releasing = createMemo(() => new Set(Object.values(fleet.releases).filter(moving).map((x) => x.serviceId)));
-  onMount(() => { r = new Reactor(canvas, setHover); createReactions(); });
+  onMount(() => { r = new Reactor(canvas, setHover, (h) => { if (h) go(`${h.kind}/${h.id}`); }, offerMove); createReactions(); });
   onCleanup(() => r?.dispose());
   const createReactions = () => {
     createEffect(() => { for (const s of services()) { s.load; s.state; s.memoryMb; s.replicas; s.placement.length; } for (const n of nodes()) { n.load; n.status; } r!.update(nodes(), services(), releasing()); });
     createEffect(() => { const [k, id] = place(); r!.set({ docked: p.docked, mode: mode(), selected: id && (k === "service" || k === "node") ? { kind: k, id } : undefined }); });
     createEffect(() => { r!.level = level(); });
   };
-  const open = (h: Hit) => { if (h) go(`${h.kind}/${h.id}`); };
-  const tip = () => { const h = hover(); if (!h) return; if (h.kind === "node") { const n = fleet.nodes[h.id]; return n && `${n.name}: ${mb(n.committedMb)} of ${mb(n.capacityMb)} reserved`; } const s = fleet.services[h.id]; if (!s) return; const l = s.load; return `${full(s)}: ${stateWord[s.state]}${s.kind !== "static" && l ? `, ${mb(l[1])}` : ""}${l?.[2] ? `, ${rate(l[2])} requests/s` : ""}`; };
+  const tip = () => { const h = hover(); if (!h) return; if (h.kind === "node") { const n = fleet.nodes[h.id]; return n && `${n.name}: ${mb(n.committedMb)} of ${mb(n.capacityMb)} reserved`; } const s = fleet.services[h.id]; if (!s) return; const l = s.load; return `${full(s)}: ${stateWord[s.state]}${s.kind !== "static" && l ? `, ${mb(l[1])}` : ""}${l?.[2] ? `, ${rate(l[2])} requests/s` : ""}${nodes().length > 1 && s.replicas === 1 ? ". Drag to move" : ""}`; };
   return <div class="dial">
     <div class="face">
-      <canvas ref={canvas} aria-hidden="true" onClick={(e) => open(r?.pick(e))} />
+      <canvas ref={canvas} aria-hidden="true" />
       <button type="button" class="core" aria-label={canListen ? "Talk to Adjutant" : "Ask Adjutant"} onClick={() => (canListen ? void listen() : document.querySelector<HTMLInputElement>(".askbar input")?.focus())} />
       <Show when={tip()}><div class="tip small">{tip()}</div></Show>
     </div>
     <Show when={p.docked}><Side /></Show>
   </div>;
+}
+
+/** Dropping a service on another ring asks first, and says what the move costs. */
+function offerMove(service: string, node: string) {
+  const s = fleet.services[service], n = fleet.nodes[node]; if (!s || !n) return;
+  const need = s.memoryMb, free = n.capacityMb - n.committedMb, tight = s.kind !== "static" && need > free;
+  setAnswer({ by: "rules", conversation: "", speech: `Move ${s.name} to ${n.name}? ${tight ? `It reserves ${mb(need)} and only ${mb(Math.max(0, free))} is free there.` : s.volumes.length ? "Its data moves along, so it is offline while that is copied." : "Nobody will notice; the old copy stops once the new one answers."}`, proposal: { action: "service.move", args: { service: s.id, node: n.name }, summary: tight ? "Move it anyway" : `Move ${s.name}` } });
 }
 
 /** The same fleet as text: what the dial shows, for the keyboard, screen readers and long names. */
@@ -50,14 +56,34 @@ function Side() {
   </nav>;
 }
 
+type Hint = { text: string; more: string; run: () => void };
+/** While you type: the places and everyday commands that match, so that a name is enough. */
+function hints(q: string): Hint[] {
+  const words = q.toLowerCase().trim().split(/\s+/), last = words.at(-1) ?? ""; if (last.length < 2) return [];
+  const found = services().filter((s) => full(s).includes(last)).slice(0, words.length > 1 ? 4 : 3), servers = nodes().filter((n) => n.name.includes(last)).slice(0, 2);
+  if (words.length > 1) return found.filter((s) => s.name !== last).map((s) => { const t = [...words.slice(0, -1), s.name].join(" "); return { text: t, more: s.project, run: () => void ask(t) }; });
+  const pages = [["services", "Services"], ["nodes", "Servers"], ["costs", "Costs"], ["access", "Agents"], ["settings", "Settings"], ["new", "Deploy something"], ["nodes/new", "Add a server"]].filter(([, l]) => l.toLowerCase().includes(last)).slice(0, 2);
+  const one = found.length === 1 ? found[0] : undefined;
+  return [...found.map((s) => ({ text: s.name, more: `in ${s.project}, ${stateWord[s.state]}`, run: () => go(`service/${s.id}`) })), ...(one ? [{ text: `logs of ${one.name}`, more: "", run: () => go(`service/${one.id}/logs`) }, { text: `restart ${one.name}`, more: "", run: () => void ask(`restart ${full(one)}`) }] : []), ...servers.map((n) => ({ text: n.name, more: "server", run: () => go(`node/${n.id}`) })), ...pages.map(([to, l]) => ({ text: l, more: "page", run: () => go(to) }))].slice(0, 6);
+}
+
 function AskBar() {
   let input!: HTMLInputElement;
-  const [text, setText] = createSignal(""), history: string[] = []; let back = 0;
-  const submit = (e: Event) => { e.preventDefault(); const t = text().trim(); if (!t) return; history.push(t); back = history.length; setText(""); void ask(t); };
-  const key = (e: KeyboardEvent) => { if (e.key === "ArrowUp" && back > 0) { e.preventDefault(); setText(history[--back]); } else if (e.key === "ArrowDown" && back < history.length) { back++; setText(history[back] ?? ""); } else if (e.key === "Escape") { if (text()) setText(""); else input.blur(); } };
-  onMount(() => { const k = (e: KeyboardEvent) => { if ((e.key === "/" || (e.key === "k" && (e.metaKey || e.ctrlKey))) && !(e.key === "/" && /INPUT|TEXTAREA|SELECT/.test((e.target as HTMLElement).tagName))) { e.preventDefault(); input.focus(); } else if (e.key === "Escape" && !/INPUT|TEXTAREA|SELECT/.test((e.target as HTMLElement).tagName) && !(e.target as HTMLElement).closest?.(".xterm")) { if (answer()) setAnswer(undefined); else go("bridge"); } }; addEventListener("keydown", k); onCleanup(() => removeEventListener("keydown", k)); });
+  const [text, setText] = createSignal(""), [at, setAt] = createSignal(-1), [focus, setFocus] = createSignal(false), history: string[] = []; let back = 0;
+  const list = createMemo(() => (focus() ? hints(text()) : []));
+  const type = (t: string) => { setText(t); setAt(-1); };
+  const run = (h: Hint) => { type(""); setAnswer(undefined); h.run(); };
+  const submit = (e: Event) => { e.preventDefault(); const h = list()[at()]; if (h) return run(h); const t = text().trim(); if (!t) return; history.push(t); back = history.length; type(""); void ask(t); };
+  const key = (e: KeyboardEvent) => {
+    const n = list().length;
+    if (n && (e.key === "ArrowDown" || e.key === "ArrowUp")) { e.preventDefault(); setAt((i) => (e.key === "ArrowUp" ? (i < 0 ? n - 1 : i - 1) : i + 1 >= n ? -1 : i + 1)); }
+    else if (e.key === "ArrowUp" && back > 0) { e.preventDefault(); type(history[--back]); } else if (e.key === "ArrowDown" && back < history.length) { back++; type(history[back] ?? ""); }
+    else if (e.key === "Escape") { if (text()) type(""); else input.blur(); }
+  };
+  onMount(() => { const k = (e: KeyboardEvent) => { const el = e.target as HTMLElement, typing = /INPUT|TEXTAREA|SELECT/.test(el.tagName) || !!el.closest?.(".xterm"); if ((e.key === "/" && !typing) || (e.key === "k" && (e.metaKey || e.ctrlKey))) { e.preventDefault(); input.focus(); } else if (e.key === "Escape" && !typing) { if (answer()) setAnswer(undefined); else go("bridge"); } }; addEventListener("keydown", k); onCleanup(() => removeEventListener("keydown", k)); });
   return <div class="askbar">
-    <Show when={answer()}>{(a) => <div class="tray" role="status" aria-live="polite">
+    <Show when={list().length}><ul class="tray hints" id="hints" role="listbox" aria-label="Suggestions"><For each={list()}>{(h, i) => <li role="option" id={`hint-${i()}`} aria-selected={i() === at()} onPointerDown={(e) => { e.preventDefault(); run(h); }}><span>{h.text}</span><span class="dim small">{h.more}</span></li>}</For></ul></Show>
+    <Show when={!list().length && answer()}>{(a) => <div class="tray" role="status" aria-live="polite">
       <button type="button" class="x" aria-label="Dismiss" onClick={() => setAnswer(undefined)}>×</button>
       <p class="voice">{a().speech}</p>
       <Show when={a().detail}><pre>{a().detail}</pre></Show>
@@ -67,7 +93,7 @@ function AskBar() {
     </div>}</Show>
     <form onSubmit={submit}>
       <button type="button" class="mic" aria-pressed={mode() === "listening"} aria-label={canListen ? "Speak" : "Ask"} onClick={() => (canListen ? void listen() : input.focus())}>{canListen ? <Mic /> : <Prompt />}</button>
-      <input ref={input} aria-label="Ask Adjutant" autocomplete="off" spellcheck={false} value={mode() === "listening" || mode() === "thinking" ? heard() : text()} readOnly={mode() === "thinking"} placeholder={mode() === "listening" ? "Listening…" : innerWidth < 700 ? "Ask, or tell me what to do" : "Ask or tell me what to do, for example: restart api, or why did the last release fail"} onInput={(e) => setText(e.currentTarget.value)} onKeyDown={key} />
+      <input ref={input} aria-label="Ask Adjutant" autocomplete="off" spellcheck={false} value={mode() === "listening" || mode() === "thinking" ? heard() : text()} readOnly={mode() === "thinking"} placeholder={mode() === "listening" ? "Listening…" : innerWidth < 700 ? "Ask, or tell me what to do" : "Ask or tell me what to do, for example: restart api, or why did the last release fail"} role="combobox" aria-expanded={list().length > 0} aria-controls="hints" aria-activedescendant={at() >= 0 ? `hint-${at()}` : undefined} onFocus={() => setFocus(true)} onBlur={() => setFocus(false)} onInput={(e) => type(e.currentTarget.value)} onKeyDown={key} />
     </form>
   </div>;
 }

@@ -96,6 +96,7 @@ small, .small { font-size: 12.5px; line-height: 1.5; }
 .tray .x { position: absolute; top: 10px; right: 12px; }
 .x { border: 0; background: none; width: 30px; height: 30px; font-size: 18px; line-height: 1; color: var(--soft); border-radius: 50%; } .x:hover { color: var(--ink); }
 .tray pre { max-height: 32vh; }
+.hints { list-style: none; margin: 0; padding: 8px; gap: 0; } .hints li { display: flex; justify-content: space-between; gap: 14px; align-items: baseline; padding: 7px 14px; border-radius: 11px; cursor: pointer; } .hints li:hover, .hints [aria-selected=true] { background: light-dark(#0d2c3614, #e9fbff1a); }
 
 /* ── Controls ──────────────────────────────────────────────────────────── */
 .row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }

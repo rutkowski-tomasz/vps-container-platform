@@ -24,6 +24,9 @@ export const onSample = (f: (at: number, v: Record<string, number[]>) => void) =
 /** Changes to things that are not kept in the store, such as finished backups. */
 export const [pulse, setPulse] = createSignal<Message>();
 
+/** A problem that opened while you were here. */
+export const [alarm, setAlarm] = createSignal<Incident>();
+
 function receive(m: Message) {
   if (m.t === "hello") batch(() => {
     set({ ready: true, you: m.you, version: m.version });
@@ -33,6 +36,7 @@ function receive(m: Message) {
   else if (m.t === "put") {
     const k = kinds[m.kind];
     if (!k) { setPulse(m); return; }
+    if (m.kind === "incident" && m.item && !fleet.incidents[m.id] && !m.item.resolvedAt) setAlarm(m.item);
     if (m.item) set(k as "services", m.id, reconcile(m.item)); else set(k as "services", produce((o: any) => { delete o[m.id]; }));
   }
   else if (m.t === "sample") {
@@ -87,7 +91,7 @@ export function say(text: string, bad = false) {
 
 /** Runs an action. Success says what happened; failure says why. Resolves to undefined when it failed. */
 export async function act<T = any>(action: string, args: object = {}, quiet = false): Promise<Reply<T> | undefined> {
-  try { const r = await link.call(action, args); if (!quiet) say(r.text.split("\n")[0]); return r; }
+  try { const r = await link.call(action, args); if (!quiet) say(r.text.split("\n")[0].replace(/ Follow it with .*$/, "")); return r; }
   catch (e) { say(e instanceof Refused ? e.message.split("\n")[0] : String(e), true); if (e instanceof Refused && e.status === 401) location.reload(); }
 }
 /** Reads something, failing loudly only to the caller. */

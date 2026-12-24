@@ -35,7 +35,7 @@ export function Field(p: ParentProps<{ label: string; hint?: JSX.Element }>) {
 }
 
 /** A form that sends an action with its named fields. Empty fields are left out; "number" inputs and checkboxes keep their type. */
-export function Form(p: ParentProps<{ action: string; with?: object; save: string; look?: "main" | "plain"; done?: (r: any) => void; reset?: boolean; map?: (v: Record<string, any>) => object | undefined; keepEmpty?: boolean }>) {
+export function Form(p: ParentProps<{ action: string; with?: object; save: string; look?: "main" | "plain"; done?: (r: any) => void; reset?: boolean; map?: (v: Record<string, any>) => object | undefined; keepEmpty?: boolean; quiet?: boolean }>) {
   const [busy, setBusy] = createSignal(false);
   const submit = async (e: SubmitEvent) => {
     e.preventDefault();
@@ -49,7 +49,7 @@ export function Form(p: ParentProps<{ action: string; with?: object; save: strin
     }
     const body = p.map ? p.map(v) : v; if (!body) return;
     setBusy(true);
-    const r = await act(p.action, { ...p.with, ...body }); setBusy(false);
+    const r = await act(p.action, { ...p.with, ...body }, p.quiet); setBusy(false);
     if (r) { if (p.reset) form.reset(); p.done?.(r); }
   };
   return <form class="form" onSubmit={submit}>{p.children}<div class="row"><button class={`btn ${p.look ?? "main"}`} disabled={busy()} aria-busy={busy()}>{p.save}</button></div></form>;
