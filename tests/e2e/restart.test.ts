@@ -9,8 +9,8 @@ const ctl = async (cmd: string) => { const p = Bun.spawn([process.env.ADJ_RESTAR
 const drop = (s: string) => call("service.delete", { service: "rst/" + s, deleteData: true }).catch(() => {});
 const ids = (id: string) => sh("docker", "ps", "-q", "--no-trunc", "--filter", `label=adj.svc=${id}`).out.split("\n").filter(Boolean).sort();
 
-beforeAll(async () => { await Promise.all(["web", "nap", "slow", "db", "files"].map(drop)); }, T);
-afterAll(async () => { await Promise.all(["web", "nap", "slow", "db", "files"].map(drop)); }, T);
+beforeAll(async () => { await Promise.all(["web", "nap", "slow", "db", "files", "doze"].map(drop)); }, T);
+afterAll(async () => { await Promise.all(["web", "nap", "slow", "db", "files", "doze"].map(drop)); }, T);
 
 test("apps keep running, state is kept, and nothing is recreated", async () => {
   await call("service.create", { name: "web", project: "rst", image: "traefik/whoami", port: 80, replicas: 2, domain: "web.rst.localhost", publishPorts: { "18080": 80 }, env: { API_TOKEN: "s3cret" } }).catch(async e => {
@@ -134,4 +134,36 @@ test("agents talking to a stateless MCP endpoint do not notice a restart", async
   const n = await list();
   await ctl("restart");
   expect(await list()).toBe(n);
+}, T);
+
+test("a stack goes to sleep as a whole, and a visitor wakes it without running its one-shots again", async () => {
+  const yaml = `services:
+  init:
+    image: alpine:3.22
+    restart: "no"
+    command: ["sh", "-c", "echo ran >> /data/init"]
+    volumes: ["data:/data"]
+  db:
+    image: alpine:3.22
+    command: ["sh", "-c", "trap 'exit 0' TERM; rm -f /tmp/ok; sleep 2; touch /tmp/ok; while true; do sleep 1 & wait; done"]
+    volumes: ["data:/data"]
+    healthcheck: { test: ["CMD", "test", "-e", "/tmp/ok"], interval: 1s, retries: 20 }
+  web:
+    image: traefik/whoami
+    ports: ["80"]
+    depends_on: { init: { condition: service_completed_successfully }, db: { condition: service_healthy } }
+volumes: { data: {} }
+`;
+  await call("compose.deploy", { name: "doze", project: "rst", yaml, domain: "doze.rst.localhost" });
+  await until("the stack", async () => (await edge("doze.rst.localhost")).status === 200, 40);
+  await call("service.update", { service: "rst/doze", sleepAfterMinutes: 0.05 });
+  const { id } = (await call("service.get", { service: "rst/doze" })).data;
+  await until("it to sleep", async () => ids(id).length === 0, 40);
+  await Bun.sleep(3000); // it stays that way
+  expect(ids(id)).toEqual([]);
+  expect((await call("service.get", { service: "rst/doze" })).data.state).toBe("asleep");
+  const since = performance.now(), visits = await Promise.all(Array.from({ length: 5 }, () => edge("doze.rst.localhost")));
+  console.log(`      a sleeping stack answered in ${Math.round(performance.now() - since)} ms`);
+  expect(visits.map((r) => r.status)).toEqual([200, 200, 200, 200, 200]);
+  expect((await call("service.exec", { service: "rst/doze", container: "db", command: "wc -l < /data/init" })).data.output.trim()).toBe("1");
 }, T);
