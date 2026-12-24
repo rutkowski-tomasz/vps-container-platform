@@ -50,11 +50,12 @@ public sealed class Acme(Store store, Vault vault, Planner planner, Watch watch)
     public async Task Sweep(CancellationToken ct)
     {
         var settings = store.Settings;
-        if (!settings.AcmeEnabled || !await _one.WaitAsync(0, ct)) return;
+        if (!await _one.WaitAsync(0, ct)) return;
         try
         {
             var wanted = store.Services.All.SelectMany(s => s.Domains.Select(d => d.Host)).Concat(planner.PanelHosts(settings)).Select(h => h.ToLowerInvariant()).Where(Eligible).Distinct().ToList();
             foreach (var stale in store.Certificates.All.Where(c => !wanted.Contains(c.Id)).ToList()) store.Certificates.Remove(stale.Id);
+            if (!settings.AcmeEnabled) return; // but names nobody uses are forgotten all the same
             foreach (var host in wanted)
             {
                 var have = store.Certificates.Find(host);
@@ -62,7 +63,9 @@ public sealed class Acme(Store store, Vault vault, Planner planner, Watch watch)
                 if (have?.RetryAt > DateTimeOffset.UtcNow) continue;
                 try
                 {
-                    var (pfx, until) = await Issue(host, settings, ct);
+                    string pfx; DateTimeOffset until;
+                    try { (pfx, until) = await Issue(host, settings, ct); }
+                    catch (Refusal) when (_account.Length == 0) { (pfx, until) = await Issue(host, settings, ct); } // the CA forgot us, so register again
                     store.Certificates.Put(new Certificate { Id = host, PfxSealed = vault.Seal(pfx), NotAfter = until });
                     planner.PushNow();
                     watch.Close("certificate", host);
@@ -185,6 +188,7 @@ public sealed class Acme(Store store, Vault vault, Planner planner, Watch watch)
             var text = await res.Content.ReadAsStringAsync(ct);
             res.Dispose();
             if (text.Contains("badNonce", StringComparison.Ordinal) && attempt < 4) continue;
+            if (text.Contains("accountDoesNotExist", StringComparison.Ordinal)) _account = "";
             string detail;
             try { using var doc = JsonDocument.Parse(text); detail = doc.RootElement.GetProperty("detail").GetString() ?? text; } catch (Exception e) when (e is JsonException or KeyNotFoundException) { detail = text; }
             throw new Refusal("The CA answered: " + Text.Clip(detail, 300));
