@@ -11,6 +11,8 @@ public sealed record NodeSpec
     public long Revision { get; init; }
     public string NodeId { get; set; } = "";
     public IReadOnlyList<Workload> Workloads { get; set; } = [];
+    /// <summary>Services the control plane could not describe this time. The node leaves what it has of them alone.</summary>
+    public IReadOnlyList<string> Keep { get; set; } = [];
     public IReadOnlyList<Route> Routes { get; set; } = [];
     public IReadOnlyList<Peer> Peers { get; set; } = [];
     public IReadOnlyList<TcpGate> Gates { get; set; } = [];

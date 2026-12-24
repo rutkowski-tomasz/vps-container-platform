@@ -64,7 +64,7 @@ public class ComposeTests
     public void Side_files_and_folders_live_inside_the_stack()
     {
         var r = Render("services:\n  a:\n    image: a\n    volumes:\n      - ./conf:/etc/conf\n      - type: bind\n        source: ./x/config.yml\n        target: /c.yml\n        content: |\n          hello: 1\n      - data:/data\n");
-        Assert.Equal("hello: 1\n", r["files"]!["files/x/config.yml"]!.ToString());
+        Assert.Equal("hello: 1\n", r["files"]!["files/x~config.yml"]!.ToString());
         Assert.Contains("files/conf", ((JsonObject)r["files"]!).Select(f => f.Key));
         Assert.True(((JsonObject)r["compose"]!["volumes"]!).ContainsKey("data"));
     }

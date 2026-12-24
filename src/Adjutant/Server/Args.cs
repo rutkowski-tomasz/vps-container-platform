@@ -124,7 +124,7 @@ public sealed record AdviceArgs([property: Description("Advice id from advice.li
 public sealed record FindActionArgs([property: Description("What you want to do, for example 'cron' or 'restore a backup'")] string Query);
 public sealed record RunActionArgs([property: Description("Action name from find_action")] string Action, [property: Description("Its arguments")] System.Text.Json.Nodes.JsonObject? Args = null);
 
-[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull, PropertyNameCaseInsensitive = true, NumberHandling = JsonNumberHandling.AllowReadingFromString, RespectNullableAnnotations = true,
+[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull, PropertyNameCaseInsensitive = true, NumberHandling = JsonNumberHandling.AllowReadingFromString, UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow, RespectNullableAnnotations = true, RespectRequiredConstructorParameters = true,
     Converters = [typeof(Camel<Risk>), typeof(Camel<Severity>)])]
 [JsonSerializable(typeof(NoArgs))] [JsonSerializable(typeof(ServiceArgs))] [JsonSerializable(typeof(NodeArgs))] [JsonSerializable(typeof(IdArgs))]
 [JsonSerializable(typeof(ListServicesArgs))] [JsonSerializable(typeof(CreateArgs))] [JsonSerializable(typeof(UpdateArgs))] [JsonSerializable(typeof(DeployArgs))]

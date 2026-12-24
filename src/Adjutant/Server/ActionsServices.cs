@@ -28,7 +28,7 @@ public sealed partial class Actions
         {
             var name = Ids.Slug(a.Name);
             var project = c.Project(a.Project);
-            var source = a.Image is not null ? new Source { Type = SourceType.Image, Image = a.Image }
+            var source = a.Image is not null ? new Source { Type = SourceType.Image, Image = c.Image(a.Image) }
                 : a.Repo is not null ? new Source { Type = SourceType.Git, Repo = CleanRepo(a.Repo), Branch = a.Branch, Path = a.Path, Credential = a.Credential }
                 : a.Upload ? new Source { Type = SourceType.Upload, Path = a.Path }
                 : throw new Refusal("Say where the service comes from: image, repo, or upload=true.");
@@ -44,10 +44,17 @@ public sealed partial class Actions
         {
             var before = c.Service(a.Service);
             var after = Merge(before, Own(c, a));
-            if (a.Image is not null) after = after with { Source = after.Source with { Type = SourceType.Image, Image = a.Image } };
+            if (a.Image is not null) after = after with { Source = after.Source with { Type = SourceType.Image, Image = c.Image(a.Image) } };
             if (a.Repo is not null) after = after with { Source = after.Source with { Type = SourceType.Git, Repo = CleanRepo(a.Repo) } };
             if (a.Branch is not null || a.Path is not null || a.Credential is not null) after = after with { Source = after.Source with { Branch = a.Branch ?? after.Source.Branch, Path = a.Path ?? after.Source.Path, Credential = a.Credential ?? after.Source.Credential } };
             if (after.Volumes.Count > 0 && after.Replicas > 1) throw new Refusal("A service with volumes can only run one replica: its data lives on one node.");
+            if (after.Kind == ServiceKind.Compose)
+            {
+                // Variables end up in mounts and image names, so a stack that can control the server is agreed to again.
+                var reach = ComposeRenderer.ReachOf(after, _c.Vault);
+                c.MayReach(reach);
+                after = after with { Source = after.Source with { Reach = reach.Count == 0 ? null : reach } };
+            }
             after = _c.Store.Services.Edit(before.Id, _ => after)!;
             var did = $"Changed {Changes(a)} of {after.Project}/{after.Name}.";
             if (!a.Apply || before.ActiveDeployment is null) return new Reply($"Saved {after.Project}/{after.Name}. It takes effect with the next deployment.", null, did);
@@ -62,9 +69,9 @@ public sealed partial class Actions
         Add("service.deploy", Risk.Write, "Build and release the current source. The old release keeps serving until the new one is healthy", A.DeployArgs, async (c, a) =>
         {
             var s = c.Service(a.Service);
-            if (a.Image is not null)
+            if (c.Image(a.Image) is { } asked)
             {
-                var image = Own(c, a.Image).Contains('/') || a.Image.Contains(':') ? a.Image : Node.Docker.SplitImage(s.Source.Image ?? throw new Refusal("This service is not image-based.")).Name + ":" + a.Image;
+                var image = asked.Contains('/') || asked.Contains(':') ? asked : Node.Docker.SplitImage(s.Source.Image ?? throw new Refusal("This service is not image-based.")).Name + ":" + asked;
                 s = _c.Store.Services.Edit(s.Id, x => x with { Source = x.Source with { Type = SourceType.Image, Image = image } })!;
             }
             return await Finish(c, _c.Deployer.Start(s, c.Actor, a.Ref is null ? "Deployed by hand" : $"Deployed {a.Ref}", a.Ref, upload: a.Upload), a.Wait, $"Started a release of {s.Project}/{s.Name}{(a.Image ?? a.Ref) switch { null => "", var w => $" from {w}" }}.");
@@ -203,6 +210,7 @@ public sealed partial class Actions
         Add("job.set", Risk.Write, "Create or change a scheduled command", A.JobArgs, (c, a) =>
         {
             var s = c.Service(a.Service);
+            c.MayReach(s.Source.Reach ?? []);
             var next = Cron.Parse(a.Schedule).Next(DateTimeOffset.UtcNow) ?? throw new Refusal("That schedule never happens.");
             _c.Store.Services.Edit(s.Id, x => x with { Jobs = [.. x.Jobs.Where(j => j.Name != a.Name), new CronJob { Name = a.Name, Schedule = a.Schedule, Command = a.Command, Paused = a.Paused, LastRun = x.Jobs.FirstOrDefault(j => j.Name == a.Name)?.LastRun }] });
             return $"Job '{a.Name}' on {s.Project}/{s.Name} {(a.Paused ? "is paused" : $"runs next at {next:yyyy-MM-dd HH:mm} UTC")}.";
@@ -265,12 +273,8 @@ public sealed partial class Actions
         {
             foreach (var (k, v) in a.Env ?? []) if (v is not null && Planner.Mentions(v).Any(x => x is not null && x != p)) throw new Refusal($"{k} refers to another project; this token is limited to '{p}'.", 403);
         }
-        if (a.Image is { } image) Own(c, image);
         return a;
     }
-
-    /// <summary>adj/… images were built here, from somebody's source, and only roll back their own service.</summary>
-    private static string Own(Call c, string image) => c.Token?.Project is not null && image.StartsWith("adj/", StringComparison.Ordinal) ? throw new Refusal("Images built here belong to the service that built them.", 403) : image;
 
     private string Host(string? asked, Service s)
     {

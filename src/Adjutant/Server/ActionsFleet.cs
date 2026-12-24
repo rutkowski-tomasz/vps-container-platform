@@ -18,7 +18,7 @@ public sealed partial class Actions
             })), new JsonArray([.. list.Select(n => (JsonNode?)_c.NodeView(n))]));
         });
 
-        Add("node.join", Risk.Write, "Get the one-line command that adds any Linux server to the fleet. Valid for one hour, for one server", A.JoinArgs, (c, a) =>
+        Add("node.join", Risk.Destructive, "Get the one-line command that adds any Linux server to the fleet. Valid for one hour, for one server", A.JoinArgs, (c, a) =>
         {
             var name = a.Name is { Length: > 0 } ? _c.Fleet.Unique(Ids.Slug(a.Name)) : "";
             string? id = null;
@@ -70,8 +70,9 @@ public sealed partial class Actions
             var file = _c.BinaryFor(arch) ?? throw new Refusal($"The control plane has no {arch} binary to hand out. Put one at {_c.DataDir}/dist/adj-linux-{arch}.", 409);
             await using var f = File.OpenRead(file);
             var sha = Convert.ToHexStringLower(await System.Security.Cryptography.SHA256.HashDataAsync(f, c.Ct));
-            _c.Hub.Send(n.Id, new Upgrade($"dist-{arch}", sha));
-            return $"{n.Name} is upgrading to {App.Version}.";
+            var r = await _c.Hub.Run(n.Id, new RunTask { TaskId = Ids.New("task"), Kind = "upgrade", Blob = $"dist-{arch}", Command = sha, TimeoutSeconds = 600 }, c.Ct);
+            if (!r.Ok) throw new Refusal($"{n.Name} was not upgraded: {r.Output}", 502);
+            return $"{n.Name} now runs {App.Version}.";
         }, fleet: true);
 
         // ── Projects, databases, templates ──────────────────────────────────
@@ -105,7 +106,9 @@ public sealed partial class Actions
         {
             var found = Templates.Search(a.Query, a.Category).ToList();
             return new Reply(found.Count == 0 ? $"Nothing matches. Categories: {string.Join(", ", Templates.All.Values.Select(t => t.Category).Distinct().Order())}." : Text.Table(["template", "category", "what it is"], found.Take(a.Limit).Select(t => new[] { t.Id, t.Category, Text.Clip(t.Slogan, 100) })) + (found.Count > a.Limit ? $"\n… and {found.Count - a.Limit} more" : ""),
-                new JsonArray([.. found.Take(Math.Max(a.Limit, 1)).Select(t => (JsonNode?)new JsonObject { ["id"] = t.Id, ["title"] = t.Title, ["slogan"] = t.Slogan, ["category"] = t.Category, ["docs"] = t.Docs })]));
+                new JsonArray([.. found.Take(Math.Max(a.Limit, 1)).Select(t => (JsonNode?)new JsonObject { ["id"] = t.Id, ["title"] = t.Title, ["slogan"] = t.Slogan, ["category"] = t.Category, ["docs"] = t.Docs, ["reach"] = ReachOf(t) })]));
+            // Said before installing, not after.
+            static JsonNode? ReachOf(Template t) { var r = Reach.Of((JsonObject)Yaml.ToJson(t.Compose)!, new Dictionary<string, string>()); return r.Count == 0 ? null : new JsonArray([.. r.Select(x => (JsonNode?)x)]); }
         });
         Add("template.deploy", Risk.Write, "Deploy an app from the catalogue with generated credentials", A.TemplateDeployArgs, async (c, a) =>
         {
@@ -207,14 +210,18 @@ public sealed partial class Actions
         if (domain is { Length: > 0 } && domains.Count > 0)
         {
             // The generated hostname is baked into URL variables too, so swap it everywhere.
-            var (from, to) = (domains[0].Host, CleanHost(domain));
+            var (from, to) = (domains[0].Host, Claim(c, CleanHost(domain), "/", existing?.Id));
             domains = [.. domains.Select(d => d.Host == from ? d with { Host = to, Generated = false } : d)];
             values = [.. values.Select(e => e.Secret ? e : e with { Value = e.Value.Replace(from, to) })];
         }
         s = s with { Source = new Source { Type = SourceType.Compose, Compose = yaml, Template = template }, Env = env is null ? values : MergeEnv(values, env), Domains = domains };
+        var reach = ComposeRenderer.ReachOf(s, _c.Vault);
+        c.MayReach(reach);
+        s = s with { Source = s.Source with { Reach = reach.Count == 0 ? null : reach } };
         var missing = r.Required.Where(k => s.Env.FirstOrDefault(e => e.Key == k) is null or { Value: "" }).ToList();
         if (existing is null) Save(s, project); else { _c.Store.Services.Edit(s.Id, _ => s); _c.DomainsChanged(); }
         var reply = await Finish(c, _c.Deployer.Start(s, c.Actor, existing is null ? template is null ? "Created" : $"Installed {template}" : "Stack changed"), wait, existing is not null ? $"Changed the stack {project}/{name}." : template is null ? $"Created the stack {project}/{name}." : $"Installed {project}/{name} from the catalogue.");
+        if (reach.Count > 0) reply = reply with { Text = $"{reply.Text}\nThis stack can control the server: {string.Join("; ", reach)}." };
         return missing.Count == 0 ? reply : reply with { Text = reply.Text + $"\nThese variables are empty and may be needed: {string.Join(", ", missing)}." };
     }
 }

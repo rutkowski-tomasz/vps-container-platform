@@ -81,6 +81,38 @@ public class PlannerTests
     }
 
     [Fact]
+    public async Task A_service_that_cannot_be_described_does_not_hold_up_the_others()
+    {
+        await using var f = new TestFleet("a");
+        f.Running("good", "a");
+        var bad = f.Running("bad", s => s with { Kind = ServiceKind.Compose, Source = new Source { Type = SourceType.Compose, Compose = "services:\n  web:\n    image: x\n" } }, "a");
+        f.C.Planner.PushNow();
+        Assert.Empty(f.Nodes["a"].Spec.Keep);
+        f.C.Store.Services.Edit(bad.Id, s => s with { Source = s.Source with { Compose = "services: [" } });
+        f.C.Store.Services.Edit("svc_maingood", s => s with { MemoryMb = 321 });
+        f.C.Planner.PushNow();
+        var spec = f.Nodes["a"].Spec;
+        Assert.Equal(321, Assert.Single(spec.Workloads).MemoryMb);
+        Assert.Equal([bad.Id], spec.Keep);
+        Assert.Contains(f.C.Store.Incidents.All, i => i.Subject == bad.Id && i.ResolvedAt is null);
+        // The node goes on with what it had of it.
+        var dir = Directory.CreateTempSubdirectory("adj-node-").FullName;
+        var node = new Adjutant.Node.Reconciler(null!, new Adjutant.Node.Runtimes(), dir, (_, _, _) => Task.CompletedTask);
+        var had = new Workload { ServiceId = bad.Id, Name = "bad", Project = "main", DeploymentId = "dep_old" };
+        Assert.True(node.Accept(new NodeSpec { NodeId = "node_a", Revision = 1, Workloads = [had, had with { ServiceId = "svc_gone" }], Gates = [new TcpGate(bad.Id, "node_b", 20009, 80)] }));
+        Assert.True(node.Accept(spec));
+        Assert.Equal(["svc_maingood", bad.Id], node.Spec.Workloads.Select(w => w.ServiceId));
+        Assert.Equal("dep_old", node.Spec.Workloads[1].DeploymentId);
+        Assert.Equal(20009, Assert.Single(node.Spec.Gates).ListenPort);
+        Assert.False(node.Accept(new NodeSpec { NodeId = "node_a", Revision = 0 }));
+
+        f.C.Store.Services.Edit(bad.Id, s => s with { Source = s.Source with { Compose = "services:\n  web:\n    image: y\n" } });
+        f.C.Planner.PushNow();
+        Assert.Empty(f.Nodes["a"].Spec.Keep);
+        Assert.DoesNotContain(f.C.Store.Incidents.All, i => i.Subject == bad.Id && i.ResolvedAt is null);
+    }
+
+    [Fact]
     public async Task A_service_that_may_sleep_is_reached_through_the_gate_that_wakes_it()
     {
         await using var f = new TestFleet("a");
@@ -185,7 +217,7 @@ public class DeployerTests
         await using var f = new TestFleet("a");
         var s = Git(f);
         var all = new List<Deployment>();
-        for (var i = 0; i < 5; i++) { all.Add(f.C.Deployer.Start(s, TestFleet.Tom, "push " + i)); if (i == 0) await TestFleet.Until(() => f.Nodes["a"].Of<BuildRequest>().Count == 1, "the first build"); }
+        for (var i = 0; i < 5; i++) { all.Add(f.C.Deployer.Start(s, TestFleet.Ada, "push " + i)); if (i == 0) await TestFleet.Until(() => f.Nodes["a"].Of<BuildRequest>().Count == 1, "the first build"); }
         await TestFleet.Until(() => f.Nodes["a"].Of<BuildRequest>().Any(b => b.DeploymentId == all[^1].Id), "the last build");
         await Task.Delay(50);
         DeployStatus Of(int i) => f.C.Store.Deployments.Get(all[i].Id).Status;
@@ -200,7 +232,7 @@ public class DeployerTests
         await using var f = new TestFleet("a", "b");
         var s = Git(f);
         s = f.C.Store.Services.Edit(s.Id, x => x with { Replicas = 2 })!;
-        var d = f.C.Deployer.Start(s, TestFleet.Tom, "test");
+        var d = f.C.Deployer.Start(s, TestFleet.Ada, "test");
         await TestFleet.Until(() => f.C.Store.Deployments.Get(d.Id).Status == DeployStatus.Building, "the build");
         var builder = f.C.Store.Deployments.Get(d.Id).BuiltOn!;
         f.C.Hub.Receive(builder, new BuildDone(d.Id, true, "adj/app:1", null, null, null, null, "Node", 3000, null));
@@ -220,7 +252,7 @@ public class DeployerTests
         await using var f = new TestFleet("a");
         var s = f.Running("web", "a");
         var good = s.ActiveDeployment;
-        var d = f.C.Deployer.Start(s, TestFleet.Tom, "bad", reuse: new Deployment { Id = "x", ServiceId = s.Id, Number = 0, By = TestFleet.Tom, Image = "web:2", CreatedAt = DateTimeOffset.UtcNow });
+        var d = f.C.Deployer.Start(s, TestFleet.Ada, "bad", reuse: new Deployment { Id = "x", ServiceId = s.Id, Number = 0, By = TestFleet.Ada, Image = "web:2", CreatedAt = DateTimeOffset.UtcNow });
         await TestFleet.Until(() => f.C.Store.Deployments.Get(d.Id).Status == DeployStatus.Rolling, "the rollout");
         f.Report("a", s, good, RunState.Failed, d.Id, "exited with code 1");
         var done = f.C.Store.Deployments.Get(d.Id);

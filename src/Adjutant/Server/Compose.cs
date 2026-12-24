@@ -245,7 +245,7 @@ public static class ComposeRenderer
             svc["logging"] ??= new JsonObject { ["driver"] = "local", ["options"] = new JsonObject { ["max-size"] = "10m", ["max-file"] = "3" } };
 
             var labels = new JsonObject();
-            foreach (var (k, v) in ComposeImporter.Pairs(svc["labels"])) if (!k.StartsWith("traefik.", StringComparison.Ordinal) && !k.StartsWith("caddy", StringComparison.Ordinal) && !k.StartsWith("coolify.", StringComparison.Ordinal)) labels[k] = v ?? "";
+            foreach (var (k, v) in ComposeImporter.Pairs(svc["labels"])) if (!k.StartsWith("traefik.", StringComparison.Ordinal) && !k.StartsWith("caddy", StringComparison.Ordinal) && !k.StartsWith("coolify.", StringComparison.Ordinal) && !k.StartsWith("adj.", StringComparison.Ordinal)) labels[k] = v ?? "";
             labels["adj.svc"] = s.Id;
             labels["adj.name"] = $"{s.Project}/{s.Name}";
             if (oneShot) labels["adj.oneshot"] = "1";
@@ -270,12 +270,20 @@ public static class ComposeRenderer
         return new JsonObject { ["compose"] = root, ["env"] = env, ["files"] = files }.ToJsonString();
     }
 
+    public static List<string> ReachOf(Service s, Vault vault) => Reach.Of((JsonObject)Yaml.ToJson(s.Source.Compose!)!, s.Env.ToDictionary(e => e.Key, e => vault.Unseal(e.Value)));
+
     private static IEnumerable<string> VolumeNames(JsonNode? volumes) =>
         (volumes as JsonArray ?? []).Select(v => v is JsonObject o ? o["type"]?.ToString() is null or "volume" ? o["source"]?.ToString() : null : v?.ToString().Split(':') is { Length: > 1 } p && Named(p[0]) ? p[0] : null).OfType<string>();
 
     private static IEnumerable<string> NetworkNames(JsonNode? networks) => networks is JsonObject o ? o.Select(x => x.Key) : (networks as JsonArray ?? []).Select(n => n?.ToString()).OfType<string>();
 
     private static bool Named(string source) => source.Length > 0 && char.IsAsciiLetterOrDigit(source[0]);
+
+    /// <summary>
+    /// One flat name per mount. With folders inside folders, a container that may write to ./data could leave a link at
+    /// data/x, and the next release would mount whatever on the server that link points to.
+    /// </summary>
+    private static string Flat(string source) => "files/" + string.Join('~', source.Split('/', StringSplitOptions.RemoveEmptyEntries).Where(p => p is not ("." or "..")).DefaultIfEmpty("root"));
 
     /// <summary>Relative binds live in the stack's own folder; inline `content` becomes a real file there.</summary>
     private static JsonNode? Mount(JsonNode? v, JsonObject files)
@@ -287,14 +295,14 @@ public static class ComposeRenderer
             var content = o["content"]?.ToString();
             foreach (var k in new[] { "content", "is_directory", "isDirectory" }) o.Remove(k);
             if (source is null || o["type"]?.ToString() != "bind" || !source.StartsWith('.')) return o;
-            var rel = "files/" + source.TrimStart('.', '/');
+            var rel = Flat(source);
             files[rel] = content is not null ? content : directory == JsonValueKind.False ? "" : null;
             o["source"] = "./" + rel;
             return o;
         }
         if (v?.ToString() is { } s && s.StartsWith('.') && s.Split(':') is { Length: >= 2 } p)
         {
-            var rel = "files/" + p[0].TrimStart('.', '/');
+            var rel = Flat(p[0]);
             files[rel] = null;
             return $"./{rel}:{string.Join(':', p[1..])}";
         }

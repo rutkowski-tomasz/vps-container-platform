@@ -169,6 +169,8 @@ public sealed class Deployer
 
     private void Roll(Deployment d, Service s, IReadOnlyList<string> nodes)
     {
+        try { _planner.Check(s, d, nodes); }
+        catch (Exception e) { Fail(d, e.Message); return; }
         d = _store.Deployments.Put(d with { Status = DeployStatus.Rolling, StartedAt = d.StartedAt ?? DateTimeOffset.UtcNow });
         AppendLog(d.Id, $"Rolling out to {string.Join(", ", nodes.Distinct().Select(n => _store.Nodes.Find(n)?.Name ?? n))}");
         _store.Services.Edit(s.Id, x => _planner.Moved(x, nodes) with { Kind = s.Kind, ActiveDeployment = d.Id, Stopped = false });
