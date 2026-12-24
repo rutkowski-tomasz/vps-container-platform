@@ -4,12 +4,12 @@ import { Field } from "../ui";
 
 /** First visit creates the owner with the one-time link the installer printed; every other visit signs in. */
 export function Gate(p: { setup: boolean }) {
-  const [error, setError] = createSignal(""), [busy, setBusy] = createSignal(false);
+  const [error, setError] = createSignal(""), [busy, setBusy] = createSignal(false), [second, setSecond] = createSignal(false);
   const code = () => (place()[0] === "setup" ? place()[1] : "");
   const submit = async (e: SubmitEvent) => {
     e.preventDefault(); setError(""); setBusy(true);
     const v = Object.fromEntries(new FormData(e.currentTarget as HTMLFormElement)) as Record<string, string>;
-    try { await link.auth(p.setup ? "setup" : "login", p.setup ? { ...v, token: v.token || code() } : v); location.hash = "#/"; location.reload(); }
+    try { await link.auth(p.setup ? "setup" : "login", p.setup ? { ...v, token: v.token || code() } : v).then((r) => { if (r.needsCode) { setSecond(true); setBusy(false); throw new Error(v.code === undefined ? "" : r.message); } }); location.hash = "#/"; location.reload(); }
     catch (x) { setError((x as Error).message); setBusy(false); }
   };
   return <div class="gate"><div class="box">
@@ -19,6 +19,7 @@ export function Gate(p: { setup: boolean }) {
       <Show when={p.setup && !code()}><Field label="One-time code" hint={<>Print a new one on the server with <code>adj setup-link</code></>}><input name="token" required autocomplete="off" /></Field></Show>
       <Field label="Name"><input name="name" required autocomplete="username" autofocus /></Field>
       <Field label="Password" hint={p.setup ? "At least 10 characters" : undefined}><input name="password" type="password" required minlength={p.setup ? 10 : 1} autocomplete={p.setup ? "new-password" : "current-password"} /></Field>
+      <Show when={second()}><Field label="Code from your authenticator app" hint="Lost your phone? A recovery code works too"><input name="code" required autocomplete="one-time-code" inputmode="text" autofocus ref={(el) => queueMicrotask(() => el.focus())} /></Field></Show>
       <Show when={error()}><p class="bad" role="alert">{error()}</p></Show>
       <div class="row"><button class="btn main" disabled={busy()}>{p.setup ? "Create account" : "Sign in"}</button></div>
     </form>

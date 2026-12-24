@@ -4,6 +4,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createHmac } from "node:crypto";
 
 const { chromium } = require(process.env.PLAYWRIGHT ?? "playwright");
 const ui = process.env.ADJ_UI!, edge = process.env.ADJ_EDGE!, shots = process.env.SHOTS;
@@ -86,6 +87,19 @@ test("measurements, costs, agents and settings open without errors", async () =>
 test("signing out and in again", async () => {
   await go("settings/account"); await p.getByRole("button", { name: "Sign out" }).click(); await p.getByLabel("Name").fill("tester"); await p.getByLabel("Password").fill("wrong password"); await p.getByRole("button", { name: "Sign in" }).click();
   await p.getByRole("alert").waitFor(); await p.getByLabel("Password").fill("a long enough password"); await p.getByRole("button", { name: "Sign in" }).click(); await p.locator(".voice").waitFor();
+}, 30_000);
+
+const base32 = (t: string) => Buffer.from([...t].map((c) => "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567".indexOf(c).toString(2).padStart(5, "0")).join("").match(/.{8}/g)!.map((b) => parseInt(b, 2)));
+const digits = (secret: string, skew = 0) => { const m = Buffer.alloc(8); m.writeBigInt64BE(BigInt(Math.floor(Date.now() / 30000) + skew)); const h = createHmac("sha1", base32(secret)).update(m).digest(); return String((h.readUInt32BE(h[19] & 15) & 0x7fffffff) % 1e6).padStart(6, "0"); };
+
+test("two-step sign-in is set up with a phone and asked for", async () => {
+  await go("settings/account"); await p.getByRole("button", { name: "Set it up" }).click(); await p.getByLabel("Current password").first().fill("a long enough password"); await p.getByRole("button", { name: "Continue" }).click();
+  await p.locator("svg.qr path").waitFor(); const secret = (await p.locator("p code").last().textContent())!.replace(/ /g, ""); expect(secret).toMatch(/^[A-Z2-7]{32}$/); await shot("twostep");
+  await p.getByLabel("Six digits").fill(digits(secret)); await p.getByRole("button", { name: "Turn on" }).click(); await p.getByText("each of these codes signs you in once").waitFor(); const spare = (await p.locator(".sect pre").first().textContent())!.split("\n"); expect(spare.length).toBe(8);
+  await p.getByRole("button", { name: "I saved them" }).click(); await p.getByRole("button", { name: "Sign out" }).click();
+  await p.getByLabel("Name").fill("tester"); await p.getByLabel("Password").fill("a long enough password"); await p.getByRole("button", { name: "Sign in" }).click();
+  await p.getByLabel("Code from your authenticator app").fill("123456"); await p.getByRole("button", { name: "Sign in" }).click(); await p.getByRole("alert").waitFor(); await shot("code");
+  await p.getByLabel("Code from your authenticator app").fill(digits(secret, 1)); await p.getByRole("button", { name: "Sign in" }).click(); await p.locator(".voice").waitFor();
 }, 30_000);
 
 test("nothing was logged as an error", () => { expect(errors.filter((e) => !/401|403|WebSocket/.test(e))).toEqual([]); });

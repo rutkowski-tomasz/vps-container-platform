@@ -50,7 +50,7 @@ export const serviceCharts = (http: boolean): [string, Line[], number?][] => [
   ["Processor", [{ col: 0, name: "processor", fmt: cores, tick: (v) => `${Math.round(v / 10)}%` }], 100], ["Memory", [{ col: 1, name: "memory", fmt: mb, tick: (v) => mb(v).replace(" ", "\u2009"), binary: true }], 16],
 ];
 export const nodeCharts: [string, Line[], number?][] = [
-  ["Processor", [{ col: 0, name: "processor", fmt: pct }], 100], ["Memory", [{ col: 1, name: "memory", fmt: mb, tick: (v) => mb(v).replace(" ", "\u2009"), binary: true }]], ["Network out", [{ col: 4, name: "out", fmt: kbs }], 10], ["Disk", [{ col: 2, name: "disk", fmt: (v) => `${v.toFixed(1)} GB` }]], ["Waiting for memory", [{ col: 6, name: "waiting", fmt: pct }], 1], ["Waiting for disk", [{ col: 7, name: "waiting", fmt: pct }], 1],
+  ["Processor", [{ col: 0, name: "processor", fmt: pct }], 100], ["Memory", [{ col: 1, name: "memory", fmt: mb, tick: (v) => mb(v).replace(" ", "\u2009"), binary: true }]], ["Network out", [{ col: 4, name: "out", fmt: kbs }], 10], ["Disk", [{ col: 2, name: "disk", fmt: (v) => `${v.toFixed(1)} GB`, tick: (v) => `${Math.round(v)}\u2009GB` }]], ["Waiting for memory", [{ col: 6, name: "waiting", fmt: pct }], 1], ["Waiting for disk", [{ col: 7, name: "waiting", fmt: pct }], 1],
 ];
 
 /** Charts that share a window, a crosshair and a table of the same numbers. */

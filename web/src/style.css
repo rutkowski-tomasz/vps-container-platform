@@ -182,3 +182,5 @@ details summary { cursor: pointer; color: var(--soft); } details[open] summary {
   .toasts { left: 14px; right: 14px; justify-items: center; }
 }
 @media (prefers-reduced-motion: reduce) { *, ::before, ::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition: none !important; } }
+
+.qr { width: 208px; height: 208px; border-radius: 10px; background: #fff; fill: #0b1f26; }

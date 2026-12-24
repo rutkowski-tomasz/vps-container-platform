@@ -1,6 +1,6 @@
 export type State = "pending" | "starting" | "running" | "asleep" | "degraded" | "failed" | "stopped";
 export type Actor = { kind: "human" | "agent" | "assistant" | "webhook" | "system"; name: string; tokenId?: string };
-export type Domain = { host: string; pathPrefix: string; port?: number; composeService?: string; redirectTo?: string; basicAuth?: string; generated?: boolean };
+export type Domain = { host: string; pathPrefix: string; port?: number; composeService?: string; redirectTo?: string; basicAuth?: string; rateLimit?: number; generated?: boolean };
 export type Env = { key: string; value: string; secret?: boolean };
 export type Job = { name: string; schedule: string; command: string; paused?: boolean; lastRun?: string; lastExit?: number };
 /** [cpu milli, memory MB, requests/s, errors %, p50 ms, p95 ms, running] */

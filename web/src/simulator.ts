@@ -127,7 +127,7 @@ export function simulator(): Link {
     "template.deploy": (a) => { const r = create({ ...a, name: a.name ?? a.template }, { kind: "compose", source: { type: "compose", template: a.template } }); return reply(r.text, r.data); },
     "template.search": (a) => { const q = (a.query ?? "").toLowerCase(); return reply("", catalogue.filter((t) => `${t.title} ${t.slogan} ${t.category}`.toLowerCase().includes(q))); },
     "database.url": (a) => { const s = find(a.service); return reply(`${s.engine === "postgres" ? "postgresql" : s.engine}://app:demo-password@${s.name}:${s.port}/app`); },
-    "domain.add": (a, by) => { const s = find(a.service); s.domains = [...s.domains, { host: a.host, pathPrefix: a.path ?? "/", port: a.port, redirectTo: a.redirectTo, basicAuth: a.basicAuth?.split(":")[0] }]; s.urls = s.domains.map((d) => "https://" + d.host); putS(s); note(by, "domain.add", `${a.host} now leads to ${s.project}/${s.name}.`); return reply(`${a.host} leads to ${s.name}. DNS and HTTPS are arranged.`); },
+    "domain.add": (a, by) => { const s = find(a.service); s.domains = [...s.domains, { host: a.host, pathPrefix: a.path ?? "/", port: a.port, redirectTo: a.redirectTo, basicAuth: a.basicAuth?.split(":")[0], rateLimit: a.rateLimit }]; s.urls = s.domains.map((d) => "https://" + d.host); putS(s); note(by, "domain.add", `${a.host} now leads to ${s.project}/${s.name}.`); return reply(`${a.host} leads to ${s.name}. DNS and HTTPS are arranged.`); },
     "domain.remove": (a) => { const s = find(a.service); s.domains = s.domains.filter((d) => d.host !== a.host); s.urls = s.domains.map((d) => "https://" + d.host); putS(s); return reply(`${a.host} is gone.`); },
     "job.set": (a) => { const s = find(a.service); s.jobs = [...s.jobs.filter((j) => j.name !== a.name), { name: a.name, schedule: a.schedule, command: a.command }]; putS(s); return reply(`Saved ${a.name}.`); },
     "job.delete": (a) => { const s = find(a.service); s.jobs = s.jobs.filter((j) => j.name !== a.name); putS(s); return reply("Deleted."); },
@@ -186,7 +186,7 @@ export function simulator(): Link {
   }
 
   return {
-    auth: async (step) => (step === "state" ? { needsSetup: false, user: "you", version: "0.1.0" } : { ok: true }),
+    auth: async (step, body?: any) => (step === "state" ? { needsSetup: false, user: "you", version: "0.1.0", twoStep: false } : step === "two-step" ? (body?.code ? { recoveryCodes: ["f3a91-0c7de", "81b2e-55d0a", "c04f7-9e213", "6ad18-b7c40"] } : { secret: "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP", uri: "otpauth://totp/Adjutant%3Ayou?secret=JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP&issuer=Adjutant" }) : { ok: true }),
     call: async (action, args = {}) => { await new Promise((r) => setTimeout(r, action === "ask" ? 420 : 90)); const f = actions[action]; if (!f) throw new Refused(400, `The demo does not include ${action}. The real server does.`); const [text, data] = f(args, you); return { text, data: data === undefined ? undefined : structuredClone(data), status: 200 } as Reply; },
     connect(on, online) {
       emit = (m) => on(m); online(true);
