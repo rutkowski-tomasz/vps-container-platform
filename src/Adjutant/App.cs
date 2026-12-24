@@ -24,8 +24,9 @@ public static class App
 
     public static async Task<int> Serve(HostOptions o, Membership? membership)
     {
-        var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { ContentRootPath = "/" });
-        builder.Logging.ClearProviders();
+        // Empty on purpose: the other builders look for appsettings.json and watch everything below the working directory for changes to it.
+        var builder = WebApplication.CreateEmptyBuilder(new WebApplicationOptions { ContentRootPath = "/" });
+        builder.WebHost.UseKestrelCore();
         builder.Services.AddHttpForwarder();
         builder.Services.Configure<Microsoft.Extensions.Hosting.HostOptions>(h => h.ShutdownTimeout = TimeSpan.FromSeconds(12)); // for requests in flight
         builder.WebHost.UseKestrelHttpsConfiguration();

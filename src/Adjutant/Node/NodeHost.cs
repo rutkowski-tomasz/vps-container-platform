@@ -172,7 +172,7 @@ public sealed class NodeHost : IAsyncDisposable
     {
         switch (m)
         {
-            case Desired d: if (Reconciler.Accept(d.Spec)) Apply(Reconciler.Spec); break;
+            case Desired d: Reconciler.Accept(d.Spec); Apply(Reconciler.Spec); break;
             case Cadence c:
                 if (c.Seconds == _cadence) break;
                 _cadence = Math.Clamp(c.Seconds, 1, 300);

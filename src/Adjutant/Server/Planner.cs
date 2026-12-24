@@ -27,10 +27,11 @@ public sealed partial class Planner(Store store, Vault vault, Hub hub)
 
     public void PushNow()
     {
-        var before = _unclear.ToDictionary();
-        _unclear.Clear();
+        List<(Service, string?)> news = [];
         lock (_gate)
         {
+            var before = _unclear.ToDictionary();
+            _unclear.Clear();
             foreach (var node in hub.ConnectedNodes)
             {
                 try
@@ -43,9 +44,10 @@ public sealed partial class Planner(Store store, Vault vault, Hub hub)
                 }
                 catch (Exception e) { Log.Error("planner", $"no spec for {node}", e); }
             }
+            foreach (var id in before.Keys.Union(_unclear.Keys))
+                if (before.GetValueOrDefault(id) != _unclear.GetValueOrDefault(id) && store.Services.Find(id) is { } s) news.Add((s, _unclear.GetValueOrDefault(id)));
         }
-        foreach (var id in before.Keys.Union(_unclear.Keys).ToList())
-            if (before.GetValueOrDefault(id) != _unclear.GetValueOrDefault(id) && store.Services.Find(id) is { } s) Unclear?.Invoke(s, _unclear.GetValueOrDefault(id));
+        foreach (var (s, why) in news) Unclear?.Invoke(s, why);
     }
 
     /// <summary>Finds out before a release starts whether nodes could be told about it at all.</summary>

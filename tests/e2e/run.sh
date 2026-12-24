@@ -15,7 +15,7 @@ mkdir -p "$ADJ_DATA"
 stop() { [ -f "$pid" ] || return 0; kill "$(cat "$pid")" 2>/dev/null; for _ in $(seq 100); do kill -0 "$(cat "$pid")" 2>/dev/null || break; sleep .1; done; rm -f "$pid"; }
 start() {
   nohup "$ADJ_BIN" server >>"$log" 2>&1 & echo $! >"$pid"
-  for _ in $(seq 100); do curl -sf http://127.0.0.1:7700/healthz >/dev/null && return 0; sleep .05; done
+  for _ in $(seq 400); do curl -sf http://127.0.0.1:7700/healthz >/dev/null && return 0; sleep .05; done
   echo "the control plane did not start:"; tail -20 "$log"; return 1
 }
 

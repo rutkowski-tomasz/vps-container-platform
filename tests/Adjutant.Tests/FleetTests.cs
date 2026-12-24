@@ -99,12 +99,11 @@ public class PlannerTests
         var dir = Directory.CreateTempSubdirectory("adj-node-").FullName;
         var node = new Adjutant.Node.Reconciler(null!, new Adjutant.Node.Runtimes(), dir, (_, _, _) => Task.CompletedTask);
         var had = new Workload { ServiceId = bad.Id, Name = "bad", Project = "main", DeploymentId = "dep_old" };
-        Assert.True(node.Accept(new NodeSpec { NodeId = "node_a", Revision = 1, Workloads = [had, had with { ServiceId = "svc_gone" }], Gates = [new TcpGate(bad.Id, "node_b", 20009, 80)] }));
-        Assert.True(node.Accept(spec));
+        node.Accept(new NodeSpec { NodeId = "node_a", Revision = long.MaxValue, Workloads = [had, had with { ServiceId = "svc_gone" }], Gates = [new TcpGate(bad.Id, "node_b", 20009, 80)] });
+        node.Accept(spec); // a restarted control plane may count from a lower number
         Assert.Equal(["svc_maingood", bad.Id], node.Spec.Workloads.Select(w => w.ServiceId));
         Assert.Equal("dep_old", node.Spec.Workloads[1].DeploymentId);
         Assert.Equal(20009, Assert.Single(node.Spec.Gates).ListenPort);
-        Assert.False(node.Accept(new NodeSpec { NodeId = "node_a", Revision = 0 }));
 
         f.C.Store.Services.Edit(bad.Id, s => s with { Source = s.Source with { Compose = "services:\n  web:\n    image: y\n" } });
         f.C.Planner.PushNow();

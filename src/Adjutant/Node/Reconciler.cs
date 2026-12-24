@@ -40,9 +40,9 @@ public sealed class Reconciler(Docker docker, Runtimes runtimes, string dataDir,
         catch (JsonException e) { Log.Error("node", "cached spec is unreadable, waiting for the control plane", e); }
     }
 
-    public bool Accept(NodeSpec spec)
+    /// <summary>The link delivers in order, so the last plan heard is the one that counts, whatever number a restarted control plane gives it.</summary>
+    public void Accept(NodeSpec spec)
     {
-        if (spec.Revision < Spec.Revision && spec.NodeId == Spec.NodeId) return false;
         if (spec.Keep.Count > 0)
             spec = spec with
             {
@@ -52,7 +52,6 @@ public sealed class Reconciler(Docker docker, Runtimes runtimes, string dataDir,
         Spec = spec;
         Files.WritePrivate(_specPath, J.Write(spec, J.Wire.NodeSpec)); // holds env and certificates
         Kick();
-        return true;
     }
 
     public void Kick(string serviceId = "") => _wake.Writer.TryWrite(serviceId);
