@@ -17,7 +17,7 @@ const live = () => p.locator("h2", { hasText: /^Release \d+ is live$/ }).waitFor
 
 beforeAll(async () => {
   browser = await chromium.launch({ args: ["--no-proxy-server"] });
-  p = await (await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: "dark" })).newPage();
+  p = await (await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: "light" })).newPage();
   p.setDefaultTimeout(12_000);
   p.on("pageerror", (e: Error) => errors.push(e.message)); p.on("console", (m: any) => { if (m.type() === "error") errors.push(m.text()); });
 });
@@ -28,6 +28,17 @@ test("the setup link creates the owner and lands on the bridge", async () => {
   await p.getByLabel("Name").fill("tester"); await p.getByLabel("Password").fill("a long enough password"); await shot("setup");
   await p.getByRole("button", { name: "Create account" }).click();
   await p.locator(".voice", { hasText: "Nothing is deployed yet" }).waitFor(); await shot("empty");
+}, 30_000);
+
+test("it is dark, also on a light device, until somebody says otherwise", async () => {
+  const ground = () => p.evaluate(() => getComputedStyle(document.body).backgroundColor), dark = "rgb(18, 48, 58)", light = "rgb(230, 239, 240)";
+  expect(await ground()).toBe(dark);
+  await go("settings/account"); const colours = p.getByLabel("Colours in this browser");
+  await colours.selectOption("light"); expect(await ground()).toBe(light);
+  await p.reload(); await colours.waitFor(); expect([await ground(), await colours.inputValue()]).toEqual([light, "light"]);
+  await colours.selectOption("device"); expect(await ground()).toBe(light);
+  await colours.selectOption("dark"); expect(await ground()).toBe(dark);
+  await go("");
 }, 30_000);
 
 test("an image goes live from the form", async () => {

@@ -160,6 +160,8 @@ export function simulator(): Link {
   function answer(raw: string): Omit<Answer, "by" | "conversation"> {
     const t = raw.toLowerCase().replace(/[?.!,]+$/, "").trim(), s = [...services.values()].sort((a, b) => b.name.length - a.name.length).find((x) => new RegExp(`\\b${x.name}\\b`).test(t)), n = [...nodes.values()].find((x) => new RegExp(`\\b${x.name}\\b`).test(t)), full = s && `${s.project}/${s.name}`, k = +(t.match(/\b(\d+)\b/)?.[1] ?? 0);
     const offer = (speech: string, action: string, args: object, summary: string): any => ({ speech, go: s ? `service/${s.id}` : n ? `node/${n.id}` : undefined, proposal: { action, args, summary } });
+    const broke = !s && /why.*(release|deploy)|last (release|deploy)/.test(t) && [...releases.values()].filter((r) => r.status === "failed").sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0], culprit = broke && services.get(broke.serviceId);
+    if (culprit) return answer(`why did ${culprit.name} fail`);
     if (s && /why|wrong|fail|diagnos|slow|problem/.test(t)) {
       const last = [...releases.values()].filter((r) => r.serviceId === s.id).sort((a, b) => b.number - a.number)[0];
       if (s.name === "api" && last?.status === "failed") return { speech: `Release ${last.number} of api failed to compile. zod 5 removed the flatten method that the cart route calls. Release 41 is still serving everyone, so nothing is broken for visitors.`, go: `service/${s.id}/releases` };

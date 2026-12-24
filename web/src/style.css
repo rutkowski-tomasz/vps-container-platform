@@ -6,7 +6,7 @@
 
 /* Colour says who speaks: ink is the machines, gold is the assistant and agents, red is only ever trouble. */
 :root {
-  color-scheme: dark light;
+  color-scheme: dark;
   --ground: light-dark(#e6eff0, #12303a);
   --deep: light-dark(#d5e2e5, #0d252d);
   --raise: light-dark(#f5fafa, #1b414e);
@@ -24,7 +24,7 @@
   font: 400 14.5px/1.55 B612, system-ui, sans-serif;
   accent-color: var(--ink);
 }
-:root[data-theme=light] { color-scheme: light; } :root[data-theme=dark] { color-scheme: dark; }
+:root[data-look=light] { color-scheme: light; } :root[data-look=device] { color-scheme: dark light; }
 * { box-sizing: border-box; }
 html, body { height: 100%; margin: 0; }
 body { background: var(--ground); color: var(--ink); -webkit-font-smoothing: antialiased; overflow: hidden; }
@@ -36,6 +36,7 @@ a { color: inherit; text-underline-offset: 3px; text-decoration-color: var(--lin
 a:hover { text-decoration-color: currentColor; }
 button, input, select, textarea { font: inherit; color: inherit; }
 button { cursor: pointer; }
+::placeholder { color: var(--soft); opacity: 1; }
 :focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; border-radius: 4px; }
 small, .small { font-size: 12.5px; line-height: 1.5; }
 .dim, .field small, .empty { color: var(--soft); }
@@ -88,7 +89,6 @@ small, .small { font-size: 12.5px; line-height: 1.5; }
 .askbar form { width: min(760px, 100%); display: flex; align-items: center; gap: 10px; height: 54px; padding: 0 8px 0 10px; border-radius: 27px; background: var(--deep); border: 1.5px solid light-dark(#a5670066, #ffc65c59); }
 .askbar form:focus-within { border-color: var(--gold); }
 .askbar input { flex: 1; min-width: 0; height: 100%; border: 0; background: none; outline: none; font-size: 15px; }
-.askbar input::placeholder { color: var(--soft); opacity: 1; }
 .mic { flex: none; width: 36px; height: 36px; border-radius: 50%; border: 2px solid var(--gold); background: light-dark(#a5670014, #ffc65c1c); display: grid; place-items: center; padding: 0; touch-action: none; }
 .mic svg { width: 17px; fill: none; stroke: var(--gold); stroke-width: 1.8; stroke-linecap: round; }
 .mic[aria-pressed=true] { background: var(--gold); } .mic[aria-pressed=true] svg { stroke: var(--deep); }

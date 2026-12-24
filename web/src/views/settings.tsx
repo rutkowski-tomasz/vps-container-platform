@@ -3,6 +3,7 @@ import { act, fleet, get, go, link, place, say } from "../state";
 import { qr } from "../qr";
 import { Btn, Copy, Empty, Field, Form, Tabs } from "../ui";
 import { aloud, keepAloud } from "../voice";
+import { keepLook, look, type Look } from "../look";
 
 type S = { baseDomain: string; baseDomainInUse: string; panelHost: string; panelUrl?: string; acmeEmail: string; acmeEnabled: boolean; monthlyBudget: number; ownerName: string; secrets: string[]; dnsZoneId?: string; llmTokensThisMonth: number; assistant: { llmEnabled: boolean; model: string; endpoint: string; monthlyTokenCap: number }; autoscale: { enabled: boolean; minNodes: number; maxNodes: number; serverType: string; region: string }; channels: { id: string; type: string; minSeverity: string; deployments: boolean; listen?: boolean; owner?: string }[]; registries: { host: string; username: string }[]; backupTarget?: { endpoint: string; bucket: string } };
 
@@ -39,7 +40,7 @@ export default function Settings() {
       <Match when={tab() === "growth"}><Form action="settings.update" save="Save limits" done={again}><Field label="Never spend more than, per month" hint="Servers beyond this are not ordered. 0 means no limit"><input name="monthlyBudget" type="number" min="0" step="1" value={v().monthlyBudget} /></Field>
         <label class="check"><input type="checkbox" name="autoscale" checked={v().autoscale.enabled} /><span>Order servers when the fleet is full, and cancel them when it is not<br /><small class="dim">Needs a Hetzner key. {v().monthlyBudget ? "" : "Set a budget first."}</small></span></label>
         <div class="two"><Field label="At least"><input name="autoscaleMin" type="number" min="0" value={v().autoscale.minNodes} /></Field><Field label="At most"><input name="autoscaleMax" type="number" min="0" value={v().autoscale.maxNodes} /></Field><Field label="Server type"><input name="autoscaleType" value={v().autoscale.serverType} /></Field><Field label="Location"><input name="autoscaleRegion" value={v().autoscale.region} /></Field></div></Form></Match>
-      <Match when={tab() === "account"}><TwoStep /><Password /><section class="sect"><p class="dim">Signed in as {fleet.you}. Adjutant {fleet.version}.</p><div class="row"><Btn do={async () => { await link.auth("logout", {}); location.reload(); }}>Sign out</Btn></div></section></Match>
+      <Match when={tab() === "account"}><section class="form"><Field label="Colours in this browser"><select value={look()} onChange={(e) => keepLook(e.currentTarget.value as Look)}><option value="dark" selected={look() === "dark"}>Dark</option><option value="light" selected={look() === "light"}>Light</option><option value="device" selected={look() === "device"}>Same as this device</option></select></Field></section><TwoStep /><Password /><section class="sect"><p class="dim">Signed in as {fleet.you}. Adjutant {fleet.version}.</p><div class="row"><Btn do={async () => { await link.auth("logout", {}); location.reload(); }}>Sign out</Btn></div></section></Match>
     </Switch></div>}</Show></div>;
 }
 

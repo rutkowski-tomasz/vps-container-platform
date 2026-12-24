@@ -33,7 +33,7 @@ export class Reactor {
     const io = new IntersectionObserver((e) => { this.visible = e[0].isIntersecting; if (this.visible) this.wake(); }); io.observe(canvas);
     const scheme = matchMedia("(prefers-color-scheme: light)"), theme = () => { this.theme(); this.draw(); };
     scheme.addEventListener("change", theme);
-    const mo = new MutationObserver(theme); mo.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+    const mo = new MutationObserver(theme); mo.observe(document.documentElement, { attributes: true, attributeFilter: ["data-look"] });
     const back = () => { if (!document.hidden) this.wake(); };
     document.addEventListener("visibilitychange", back);
     // A click opens; dragging a service onto another ring moves it to that server. Touch keeps scrolling the page.
