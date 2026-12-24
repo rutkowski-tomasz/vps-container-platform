@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.IO.Compression;
 using System.Text.Json.Nodes;
 using Adjutant.Assist;
@@ -338,13 +339,23 @@ public sealed class Control : IAsyncDisposable
         return s.BackupTarget is { } t && s.Secrets.TryGetValue("s3", out var key) ? (new S3(t, Vault.Unseal(key)), t.Prefix) : null;
     }
 
+    private readonly ConcurrentDictionary<string, SemaphoreSlim> _copying = new();
+
     public async Task<BackupRun> Backup(Service s, CancellationToken ct)
+    {
+        // One at a time on each server: they all start at the same minute, and the disk has other work too.
+        var turn = _copying.GetOrAdd(s.Placement.FirstOrDefault() ?? "", _ => new(1, 1));
+        await turn.WaitAsync(ct);
+        try { return await BackupNow(s, ct); } finally { turn.Release(); }
+    }
+
+    private async Task<BackupRun> BackupNow(Service s, CancellationToken ct)
     {
         var id = Ids.New("bak");
         var run = new BackupRun { Id = id, ServiceId = s.Id, At = DateTimeOffset.UtcNow };
         try
         {
-            if (s.Engine is null && s.Volumes.Count == 0) throw new Refusal($"{s.Name} keeps no data, so there is nothing to back up.");
+            if (!s.KeepsData) throw new Refusal($"{s.Name} keeps no data, so there is nothing to back up.");
             var node = s.Placement.FirstOrDefault() ?? throw new Refusal($"{s.Name} is not running anywhere.", 409);
             var blob = $"backup-{s.Id}-{id}";
             var r = await Hub.Run(node, new RunTask { TaskId = Ids.New("task"), Kind = "backup", ServiceId = s.Id, Engine = s.Engine, Blob = blob, Volumes = [.. s.Volumes.Select(v => v.Name)], TimeoutSeconds = 3600 }, ct);
@@ -357,7 +368,7 @@ public sealed class Control : IAsyncDisposable
                 Blobs.Delete(blob);
                 location = "s3:" + key;
             }
-            run = run with { Ok = true, Bytes = r.Bytes, Seconds = r.Seconds, Location = location };
+            run = run with { Ok = true, Bytes = r.Bytes, Seconds = r.Seconds, Still = r.Still, Location = location };
             Watch.Close("backup", s.Id);
         }
         catch (Exception e) when (e is not OperationCanceledException)

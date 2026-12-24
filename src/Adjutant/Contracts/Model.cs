@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 // Properties with a default use `set`: the JSON source generator assigns every `init` property on construction,
 // which would replace a default with null whenever the field is missing. Treat all of these as immutable anyway.
 
@@ -43,6 +44,8 @@ public sealed record Source
     public string? Template { get; init; }
     /// <summary>What this stack may do to the server itself, in words, as agreed to by a person or by somebody who may do anything.</summary>
     public IReadOnlyList<string>? Reach { get; init; }
+    /// <summary>The volumes and folders this stack keeps its data in.</summary>
+    public IReadOnlyList<string>? Keeps { get; init; }
 }
 
 public sealed record BuildSpec
@@ -100,6 +103,8 @@ public sealed record CronJob
 
 public sealed record BackupPolicy
 {
+    /// <summary>For whole folders, which are often bigger than a dump and change less.</summary>
+    public static BackupPolicy Files => new() { Keep = 3 };
     public string Schedule { get; set; } = "15 3 * * *";
     public int Keep { get; set; } = 7;
     public bool Enabled { get; set; } = true;
@@ -137,6 +142,7 @@ public sealed record Service
     public IReadOnlyList<Domain> Domains { get; set; } = [];
     public IReadOnlyList<CronJob> Jobs { get; set; } = [];
     public BackupPolicy? Backup { get; init; }
+    [JsonIgnore] public bool KeepsData => Engine is not null || Volumes.Count > 0 || Source.Keeps is { Count: > 0 };
     public PreviewPolicy Previews { get; set; } = new();
 
     /// <summary>Stop the containers after this many idle seconds; the edge wakes them on the next request. 0 = always on.</summary>
@@ -276,6 +282,8 @@ public sealed record BackupRun
     public string? Location { get; init; }
     public string? Error { get; init; }
     public double Seconds { get; init; }
+    /// <summary>For how long the service stood still while its files were copied.</summary>
+    public double Still { get; init; }
 }
 
 public sealed record User

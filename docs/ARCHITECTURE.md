@@ -136,6 +136,9 @@ database from its latest backup. Services whose only copy of data was on the los
 - The control plane has root on every server, through Docker. Treat its password and `master.key` accordingly.
 - Apps are kept apart by one network per project, fewer capabilities than Docker's default, and memory and process limits. That is container
   isolation, not virtual machines: do not host strangers' code.
+- Volumes and stacks are copied with their processes frozen (`docker pause`), so all files are from one moment, as after a
+  power cut, and are compressed after the service goes on. What a program holds only in memory, such as a cache that has
+  not been written out, is not part of the copy. A copy that could fill the disk is refused, and says so.
 - Backups in object storage are compressed, not encrypted. Secrets inside the state are. Use a private bucket.
 - Visitor limits and logs see the address that connects, or the visitor's own behind Cloudflare. Behind any other CDN it is
   the CDN's.

@@ -140,11 +140,12 @@ function Connect(p: { s: S }) {
 function Data(p: { s: S }) {
   const [list, { refetch }] = createResource(() => p.s.id, (id) => get<Backup[]>("backup.list", { service: id }).catch(() => []));
   createEffect(on(pulse, (m) => { if (m?.kind === "backup") void refetch(); }));
-  const keeps = () => p.s.volumes.length > 0 || p.s.kind === "database", [job, setJob] = createSignal(false);
+  const still = () => list.latest?.find((b) => b.ok)?.still;
+  const keeps = () => p.s.volumes.length > 0 || p.s.kind === "database" || !!p.s.source.keeps?.length, [job, setJob] = createSignal(false);
   return <div class="page">
     <section class="sect"><div class="head"><h2>Backups</h2><Show when={keeps()}><Btn do={async () => { await act("backup.run", { service: p.s.id }); void refetch(); }}>Back up now</Btn></Show></div>
-      <Show when={keeps()} fallback={<Empty>This service keeps no data. Add a volume in Settings if it should.</Empty>}>
-        <p class="dim">{p.s.backup?.enabled ? `Runs on ${p.s.backup.schedule} (UTC) and keeps the last ${p.s.backup.keep}.` : "Not scheduled."}</p>
+      <Show when={keeps()} fallback={<Empty>{p.s.kind === "compose" ? "This stack keeps no data. Give a container a volume in its compose file if it should." : "This service keeps no data. Add a volume in Settings if it should."}</Empty>}>
+        <p class="dim">{p.s.backup?.enabled ? `Runs on ${p.s.backup.schedule} (UTC) and keeps the last ${p.s.backup.keep}.` : "Not scheduled."}{p.s.kind !== "database" ? ` While its files are copied, the service stands still and visitors wait${still() ? `, last time for ${Math.max(0.1, still()!).toFixed(1)} s` : ""}.` : ""}</p>
         <Show when={list.latest?.length} fallback={<Empty>No backups yet.</Empty>}><div class="wide"><table class="table"><thead><tr><th>When</th><th>Result</th><th class="r">Size</th><th /></tr></thead><tbody><For each={list.latest}>{(b) => <tr><td>{ago(b.at)}</td><td class={b.ok ? "" : "bad"}>{b.ok ? "good" : b.error}</td><td class="r">{b.ok ? bytes(b.bytes) : ""}</td><td class="r"><Show when={b.ok}><Btn sure="Overwrite the data?" do={() => act("backup.restore", { service: p.s.id, backup: b.id })}>Restore</Btn></Show></td></tr>}</For></tbody></table></div></Show>
         <details><summary>Change the schedule</summary><Form action="backup.policy" with={{ service: p.s.id }} save="Save schedule"><div class="two"><Field label="When (cron, UTC)"><input name="schedule" value={p.s.backup?.schedule ?? "15 3 * * *"} /></Field><Field label="Keep"><input name="keep" type="number" min="1" value={p.s.backup?.keep ?? 7} /></Field></div><label class="check"><input type="checkbox" name="enabled" checked={p.s.backup?.enabled ?? true} />Back up on this schedule</label></Form></details>
       </Show></section>
@@ -152,6 +153,7 @@ function Data(p: { s: S }) {
       <Show when={p.s.jobs.length} fallback={<Empty>Nothing runs on a schedule. A job is a command inside this container.</Empty>}><div class="wide"><table class="table"><tbody><For each={p.s.jobs}>{(j) => <tr><td>{j.name}<br /><code class="dim">{j.command}</code></td><td><code>{j.schedule}</code></td><td class={j.lastExit ? "bad" : "dim"}>{j.lastRun ? `${j.lastExit ? `failed with ${j.lastExit}` : "ran"} ${ago(j.lastRun)}` : "has not run"}</td><td class="r"><div class="row" style={{ "justify-content": "end" }}><Btn do={() => act("job.run", { service: p.s.id, name: j.name })}>Run now</Btn><Btn sure="Delete it?" do={() => act("job.delete", { service: p.s.id, name: j.name })}>Delete</Btn></div></td></tr>}</For></tbody></table></div></Show>
       <Show when={job()}><Form action="job.set" with={{ service: p.s.id }} save="Save job" done={() => setJob(false)}><div class="two"><Field label="Name"><input name="name" required /></Field><Field label="When (cron, UTC)"><input name="schedule" required placeholder="0 4 * * *" /></Field></div><Field label="Command"><input name="command" required placeholder="npm run cleanup" /></Field></Form></Show></section>
     <Show when={p.s.volumes.length}><section class="sect"><h2>Volumes</h2><dl class="facts"><For each={p.s.volumes}>{(v) => <><dt>{v.name}</dt><dd><code>{v.mountPath}</code></dd></>}</For></dl></section></Show>
+    <Show when={p.s.source.keeps?.length}><section class="sect"><h2>Volumes</h2><p>{p.s.source.keeps!.map((v, i) => <>{i ? ", " : ""}<code>{v}</code></>)}</p></section></Show>
   </div>;
 }
 

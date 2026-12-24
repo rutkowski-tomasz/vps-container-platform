@@ -38,6 +38,17 @@ Dokploy v0.31.13 (`13b2c14`) and Coolify (`28de2d2`). Paths are relative to each
 | Charts need a live SSH round trip | Coolify `HasMetrics.php:49` | central rollups in compact SQLite blobs |
 | Build cache pruned every night, then rebuilt | Dokploy `utils/docker/utils.ts:197` | cache kept under a size cap, pruned on disk pressure |
 
+## What they have and Adjutant does not
+
+| | Dokploy | Coolify | Adjutant |
+|---|---|---|---|
+| Several people | organizations, permissions, SSO, SCIM | teams, invitations, OAuth sign-in | one owner; agents and CI get tokens with limits |
+| Git hosts | GitHub App, GitLab, Gitea, Bitbucket, Azure DevOps | GitHub App, GitLab | any host over https with a token, plus signed webhooks |
+| Docker Swarm | yes | yes | no, it schedules by itself |
+| More managed databases | libSQL | ClickHouse, KeyDB, Dragonfly, SQLite | the five common ones; others come from the catalogue, and are backed up as files |
+| Alerts by email | yes | yes | no: Discord, Slack, Telegram, ntfy, webhook |
+| Years in production | yes | yes | no |
+
 ## Coolify template format, as implemented by our importer
 
 `compose` is base64 YAML. Values are generated once per name and shared across the stack.

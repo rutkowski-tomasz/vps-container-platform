@@ -36,10 +36,10 @@ export function simulator(): Link {
   svc("shop", "mailer", "forge", [8, 96, 0, 0, 0, 0], { domains: [], memoryMb: 256 });
   svc("shop", "docs", "helm", [0, 0, 1.4, 0, 1, 3], { kind: "static", build: { mode: "static", outputDir: "dist" }, domains: [{ host: "docs.example.com", pathPrefix: "/" }] });
   svc("shop", "storefront-pr-218", "forge", [0, 0, 0, 0, 0, 0], { state: "asleep", previewOf: "svc_shop_storefront", previewNumber: 218, sleepAfterSeconds: 900, memoryMb: 384 });
-  svc("lab", "n8n", "forge", [22, 288, 0.3, 0, 34, 120], { source: { type: "compose", template: "n8n" }, kind: "compose", memoryMb: 768, volumes: [{ name: "n8n", mountPath: "/home/node/.n8n" }], backup: { schedule: "40 3 * * *", keep: 7, enabled: true } });
+  svc("lab", "n8n", "forge", [22, 288, 0.3, 0, 34, 120], { source: { type: "compose", template: "n8n", keeps: ["n8n-data"] }, kind: "compose", memoryMb: 768, backup: { schedule: "15 3 * * *", keep: 3, enabled: true } });
   svc("lab", "grafana", "forge", [0, 0, 0, 0, 0, 0], { source: { type: "image", image: "grafana/grafana:12.3.0" }, state: "asleep", sleepAfterSeconds: 1800, memoryMb: 256 });
   svc("lab", "scraper", "forge", [140, 201, 0, 0, 0, 0], { domains: [], memoryMb: 512 });
-  svc("personal", "photos", "vault", [60, 1130, 0.6, 0, 48, 310], { source: { type: "compose", template: "immich" }, kind: "compose", memoryMb: 1536, volumes: [{ name: "library", mountPath: "/usr/src/app/upload" }], backup: { schedule: "0 2 * * *", keep: 14, enabled: true }, domains: [{ host: "photos.example.com", pathPrefix: "/" }] });
+  svc("personal", "photos", "vault", [60, 1130, 0.6, 0, 48, 310], { source: { type: "compose", template: "immich", keeps: ["immich-uploads", "immich-model-cache", "immich-postgresql-data"] }, kind: "compose", memoryMb: 1536, backup: { schedule: "0 2 * * *", keep: 14, enabled: true }, domains: [{ host: "photos.example.com", pathPrefix: "/" }] });
   svc("personal", "vaultwarden", "vault", [3, 38, 0.1, 0, 4, 11], { source: { type: "image", image: "vaultwarden/server:1.35.1" }, memoryMb: 128, volumes: [{ name: "data", mountPath: "/data" }], backup: { schedule: "30 2 * * *", keep: 30, enabled: true }, domains: [{ host: "pass.example.com", pathPrefix: "/" }] });
   svc("personal", "blog", "vault", [0, 0, 0.8, 0, 1, 2], { kind: "static", build: { mode: "static", outputDir: "public" }, domains: [{ host: "blog.example.com", pathPrefix: "/" }] });
 
@@ -63,7 +63,7 @@ export function simulator(): Link {
   incidents.set(incident.id, incident);
   approvals.set("apr_1", { id: "apr_1", action: "service.delete", args: '{"service":"lab/grafana"}', summary: "Delete lab/grafana and keep its data", by: claude, why: "Nobody has opened it for 41 days, and it is not referenced anywhere", status: "pending", createdAt: iso(9) });
   tokens.push({ id: "tok_1", name: "claude-code", scope: "write", askAbove: true, createdAt: iso(40000), lastUsed: iso(9) }, { id: "tok_2", name: "ci", scope: "write", askAbove: false, project: "shop", createdAt: iso(90000), lastUsed: iso(26) });
-  for (const s of services.values()) if (s.backup) for (let i = 0; i < 6; i++) backups.push({ id: id("bak"), serviceId: s.id, at: iso(150 + i * 1440), ok: true, bytes: s.memoryMb * 41000 * (1 + i * -0.01) });
+  for (const s of services.values()) if (s.backup) for (let i = 0; i < 6; i++) backups.push({ id: id("bak"), serviceId: s.id, at: iso(150 + i * 1440), ok: true, bytes: s.memoryMb * 41000 * (1 + i * -0.01), still: s.kind === "database" ? 0 : 0.4 });
   advice.push({ id: "adv_1", kind: "cost", title: "Two servers can do the work of three", detail: "vault and forge are half empty. Everything on vault fits on helm and forge with room to spare. Moving it takes about six minutes; photos would be offline for two of them.", savesMonthly: 4.29, freesMb: 0, subject: "node_vault", action: "node.drain", args: { node: "vault" } },
     { id: "adv_2", kind: "cost", title: "shop/mailer uses a third of its memory", detail: "It never went above 104 MB in the last 7 days and reserves 256 MB. 160 MB is enough.", savesMonthly: 0, freesMb: 96, subject: "svc_shop_mailer", action: "service.update", args: { service: "shop/mailer", memoryMb: 160 } },
     { id: "adv_3", kind: "risk", title: "shop/cache has no health check", detail: "A release that starts but does not answer would still take over the traffic.", savesMonthly: 0, freesMb: 0, subject: "svc_shop_cache" });
@@ -133,7 +133,7 @@ export function simulator(): Link {
     "job.delete": (a) => { const s = find(a.service); s.jobs = s.jobs.filter((j) => j.name !== a.name); putS(s); return reply("Deleted."); },
     "job.run": (a) => { const s = find(a.service); s.jobs = s.jobs.map((j) => (j.name === a.name ? { ...j, lastRun: iso(), lastExit: 0 } : j)); putS(s); return reply(`${a.name} finished in 1.2 s.`); },
     "backup.list": (a) => reply("", backups.filter((b) => b.serviceId === find(a.service).id)),
-    "backup.run": (a, by) => { const s = find(a.service), b = { id: id("bak"), serviceId: s.id, at: iso(), ok: true, bytes: s.memoryMb * 41200 }; backups.unshift(b); emit({ t: "put", kind: "backup", id: b.id, item: b }); note(by, "backup.run", `Backed up ${s.project}/${s.name}.`); return reply(`Backed up ${s.project}/${s.name}.`); },
+    "backup.run": (a, by) => { const s = find(a.service), b = { id: id("bak"), serviceId: s.id, at: iso(), ok: true, bytes: s.memoryMb * 41200, still: s.kind === "database" ? 0 : 0.4 }; backups.unshift(b); emit({ t: "put", kind: "backup", id: b.id, item: b }); note(by, "backup.run", `Backed up ${s.project}/${s.name}.`); return reply(`Backed up ${s.project}/${s.name}.`); },
     "backup.restore": (a, by) => { const s = find(a.service); note(by, "backup.restore", `Restored ${s.project}/${s.name}. A safety backup was taken first.`); return reply(`Restored ${s.project}/${s.name}. A safety backup was taken first.`); },
     "backup.policy": (a) => { const s = find(a.service); s.backup = { schedule: a.schedule, keep: a.keep, enabled: a.enabled }; putS(s); return reply("Schedule saved."); },
     "cost.report": () => reply("", report()), "advice.list": () => reply("", [...advice]),

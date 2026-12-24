@@ -4,7 +4,8 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { app, call, edge, sh, until, upload, URL_ } from "./lib";
 
 const T = 120_000;
-const ctl = (cmd: string) => { const r = sh(process.env.ADJ_RESTART!, cmd); if (r.code) throw new Error(r.out + r.err); };
+/** Not the blocking kind: the load in this process has to go on meanwhile. */
+const ctl = async (cmd: string) => { const p = Bun.spawn([process.env.ADJ_RESTART!, cmd], { stdout: "ignore", stderr: "inherit" }); if (await p.exited) throw new Error(`${cmd} failed`); };
 const drop = (s: string) => call("service.delete", { service: "rst/" + s, deleteData: true }).catch(() => {});
 const ids = (id: string) => sh("docker", "ps", "-q", "--no-trunc", "--filter", `label=adj.svc=${id}`).out.split("\n").filter(Boolean).sort();
 
@@ -27,9 +28,9 @@ test("apps keep running, state is kept, and nothing is recreated", async () => {
   const ip = sh("docker", "inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", before.web[0]).out;
   let direct = { ok: 0, bad: 0 }, stop = false;
   const load = (async () => { while (!stop) { try { (await fetch(`http://${ip}/`)).ok ? direct.ok++ : direct.bad++; } catch { direct.bad++; } await Bun.sleep(5); } })();
-  ctl("restart");
+  await ctl("restart");
   await until("the edge", async () => (await edge("web.rst.localhost")).status === 200, 15);
-  ctl("kill"); ctl("start"); // and without a goodbye
+  await ctl("kill"); await ctl("start"); // and without a goodbye
   const t0 = performance.now();
   await until("the edge", async () => (await edge("web.rst.localhost")).status === 200, 15);
   console.log(`      serving again ${(performance.now() - t0).toFixed(0)} ms after a kill -9 and start`);
@@ -42,11 +43,19 @@ test("apps keep running, state is kept, and nothing is recreated", async () => {
   expect(JSON.stringify((await call("service.get", { service: "rst/web" })).data.env)).toContain("API_TOKEN");
 }, T);
 
+test("what an interrupted backup left frozen continues", async () => {
+  const { id } = (await call("service.get", { service: "rst/web" })).data, [c] = ids(id);
+  expect(sh("docker", "pause", c!).code).toBe(0);
+  await ctl("restart");
+  await until("it to continue", async () => sh("docker", "inspect", "-f", "{{.State.Status}}", c!).out === "running", 15);
+  expect(ids(id)).toContain(c!);
+}, T);
+
 test("a sleeping service still wakes after a restart", async () => {
   await call("service.create", { name: "nap", project: "rst", image: "traefik/whoami", port: 80, domain: "nap.rst.localhost", sleepAfterMinutes: 0.05 });
   const id = (await call("service.get", { service: "rst/nap" })).data.id;
   await until("it to sleep", async () => (await call("service.get", { service: "rst/nap" })).data.state === "asleep", 40);
-  ctl("restart");
+  await ctl("restart");
   await Bun.sleep(1500);
   expect(ids(id)).toEqual([]); // a restart is no reason to wake anything
   const t0 = performance.now();
@@ -59,14 +68,14 @@ test("a release interrupted while building starts over; one interrupted while ro
   await call("service.create", { name: "slow", project: "rst", upload: true, deploy: false, port: 3000, env: { PORT: "3000" }, domain: "slow.rst.localhost" });
   await call("service.deploy", { service: "rst/slow", upload: await upload(slowBuild), wait: false });
   await until("the build to start", async () => (await call("deployment.list", { service: "rst/slow" })).data[0]?.status === "building");
-  ctl("kill"); ctl("start");
+  await ctl("kill"); await ctl("start");
   await until("the first release", async () => { const d = (await call("deployment.list", { service: "rst/slow" })).data[0]; if (d.status === "failed") throw new Error(d.error); return d.status === "live"; }, 60);
   expect(await (await edge("slow.rst.localhost")).text()).toBe("one");
 
   // Now one that needs a few seconds before it is healthy.
   await call("service.deploy", { service: "rst/slow", upload: await upload({ ...app("two"), "server.js": `setTimeout(() => { ${app("two")["server.js"]} }, 4000);` }), wait: false });
   await until("the rollout", async () => (await call("deployment.list", { service: "rst/slow" })).data.some((d: any) => d.number === 2 && d.status === "rolling"), 60);
-  ctl("kill"); ctl("start");
+  await ctl("kill"); await ctl("start");
   await until("the edge", async () => (await (await edge("slow.rst.localhost")).text()) === "one", 10);
   await until("the second release", async () => (await call("deployment.list", { service: "rst/slow" })).data.find((d: any) => d.number === 2)?.status === "live", 60);
   expect(await (await edge("slow.rst.localhost")).text()).toBe("two");
@@ -84,7 +93,7 @@ test("an approval can be given after a restart, and runs exactly what was asked"
   const shown = JSON.stringify((await call("approval.list")).data);
   expect(shown).not.toContain("rotated-value");
   expect(shown).toContain("API_TOKEN");
-  ctl("restart");
+  await ctl("restart");
   expect((await call("approval.list")).data.map((x: any) => x.id)).toEqual(expect.arrayContaining([a.approval, b.approval]));
   await call("approval.decide", { id: a.approval, approve: true });
   const c = ids((await call("service.get", { service: "rst/web" })).data.id)[0];
@@ -98,6 +107,6 @@ test("an approval can be given after a restart, and runs exactly what was asked"
 test("agents talking to a stateless MCP endpoint do not notice a restart", async () => {
   const list = async () => ((await (await fetch(`${URL_}/mcp`, { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream", authorization: `Bearer ${(await import("./lib")).root}`, "mcp-protocol-version": "2025-06-18" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) })).json()) as any).result.tools.length;
   const n = await list();
-  ctl("restart");
+  await ctl("restart");
   expect(await list()).toBe(n);
 }, T);

@@ -59,6 +59,7 @@ public sealed class Reconciler(Docker docker, Runtimes runtimes, string dataDir,
     public async Task Run(CancellationToken ct)
     {
         _ = Task.Run(() => WatchEvents(ct), ct);
+        try { await Thaw(ct); } catch (Exception e) when (e is DockerException or HttpRequestException) { Log.Warn("node", $"docker is not answering yet: {e.Message}"); }
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(60));
         _ = Task.Run(async () => { try { while (await timer.WaitForNextTickAsync(ct)) Kick(); } catch (OperationCanceledException) { } }, ct);
         while (await _wake.Reader.WaitToReadAsync(ct))
@@ -664,6 +665,66 @@ public sealed class Reconciler(Docker docker, Runtimes runtimes, string dataDir,
             return false;
         }
         finally { gate.Release(); StatusChanged?.Invoke(); }
+    }
+
+    // ── Copying data ────────────────────────────────────────────────────────
+
+    /// <summary>What a service keeps, as the name it has in a backup and where that is on this server.</summary>
+    public async Task<List<(string Name, string Source)>> DataOf(string serviceId, IReadOnlyList<string> volumes, CancellationToken ct)
+    {
+        var data = volumes.Select(v => (v, VolumeName(serviceId, v))).ToList();
+        foreach (var v in await docker.Volumes($"com.docker.compose.project={StackName(serviceId)}", ct)) data.Add((v.Labels?.GetValueOrDefault("com.docker.compose.volume") ?? v.Name, v.Name));
+        var folders = new DirectoryInfo(Path.Combine(StackDir(serviceId), "files"));
+        if (folders.Exists) data.AddRange(folders.EnumerateDirectories().Where(d => d.LinkTarget is null).Select(d => ("~" + d.Name, d.FullName)));
+        return data;
+    }
+
+    /// <summary>
+    /// Does something with a service's files while nothing changes them, and keeps rollouts, sleep and wake away meanwhile.
+    /// For a copy its processes are only frozen. All files are then from one moment, as after a power cut, which is what
+    /// databases know how to recover from, and visitors wait a little instead of seeing an error.
+    /// </summary>
+    public async Task<T> Still<T>(string serviceId, bool stop, Func<Task<T>> work, CancellationToken ct)
+    {
+        var gate = _locks.GetOrAdd(serviceId, _ => new(1, 1));
+        await gate.WaitAsync(ct);
+        var held = new ConcurrentBag<string>();
+        try
+        {
+            var rt = runtimes.For(serviceId);
+            var all = await docker.List($"{SvcLabel}={serviceId}", ct);
+            if (stop) rt.Endpoints = []; // unpublished first, so that nobody takes it for a crash
+            await Task.WhenAll(all.Where(c => c.State == "running" || stop && c.State is "restarting" or "paused").Select(async c =>
+            {
+                held.Add(c.Id);
+                if (stop) await docker.Stop(c.Id, 30, ct); else await docker.Pause(c.Id, ct);
+            }));
+            return await work();
+        }
+        finally
+        {
+            using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(90)); // also when the work was cancelled
+            try
+            {
+                var w = Spec.Workloads.FirstOrDefault(x => x.ServiceId == serviceId);
+                if (!stop) await Task.WhenAll(held.Select(id => docker.Unpause(id, limit.Token)));
+                else if (!held.IsEmpty && w?.Kind == ServiceKind.Compose) await Compose(w, ["start"], TimeSpan.FromSeconds(80), limit.Token); // knows the order
+                else foreach (var id in held) await docker.Start(id, limit.Token);
+            }
+            catch (Exception e) when (e is DockerException or HttpRequestException or OperationCanceledException) { Log.Error("node", $"{serviceId} did not continue after its files were copied", e); }
+            gate.Release();
+            Kick(serviceId);
+        }
+    }
+
+    /// <summary>Whatever an earlier process of ours froze and did not live to continue.</summary>
+    private async Task Thaw(CancellationToken ct)
+    {
+        foreach (var c in (await docker.List(SvcLabel, ct)).Where(c => c.State == "paused"))
+        {
+            await docker.Unpause(c.Id, ct);
+            Log.Warn("node", $"{c.Labels.GetValueOrDefault("adj.name")} was still frozen from an interrupted backup, and continues");
+        }
     }
 
     // ── Docker events ───────────────────────────────────────────────────────

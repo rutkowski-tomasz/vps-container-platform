@@ -111,7 +111,7 @@ public static class Recovery
         foreach (var s in here.Where(s => s.Source.Type is SourceType.Git or SourceType.Upload)) c.Deployer.Start(s, Actor.System, "Its image was lost with the old server", upload: c.Store.Deployments.Find(s.ActiveDeployment ?? "")?.UploadBlob);
 
         var lost = new List<string>();
-        foreach (var s in here.Where(s => s.Engine is not null || s.Volumes.Count > 0).OrderBy(s => s.Engine is null))
+        foreach (var s in here.Where(s => s.KeepsData).OrderBy(s => s.Engine is null))
         {
             var from = c.Store.Backups.All.Where(b => b.ServiceId == s.Id && b.Ok && b.Location?.StartsWith("s3:", StringComparison.Ordinal) == true).MaxBy(b => b.At);
             if (from is null) { lost.Add($"{s.Project}/{s.Name}"); continue; }

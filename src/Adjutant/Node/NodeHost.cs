@@ -363,6 +363,7 @@ public sealed class NodeHost : IAsyncDisposable
     {
         var file = Path.Combine(_dataDir, "tmp", t.Blob!);
         Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+        double still = 0;
         try
         {
             if (t.Engine is not null && Engine.All.TryGetValue(t.Engine, out var engine))
@@ -375,18 +376,52 @@ public sealed class NodeHost : IAsyncDisposable
             }
             else
             {
-                // Plain volumes: archive with a throwaway container, so root-owned files and any driver work.
-                var args = new List<string> { "run", "--rm", "--network", "none", "-v", $"{Path.GetDirectoryName(file)}:/out" };
-                foreach (var v in t.Volumes) args.AddRange(["-v", $"{Reconciler.VolumeName(t.ServiceId!, v)}:/data/{v}:ro"]);
-                args.AddRange(["alpine:3.22", "tar", "-czf", $"/out/{Path.GetFileName(file)}", "-C", "/data", "."]);
-                var r = await Proc.Run("docker", args, TimeSpan.FromSeconds(t.TimeoutSeconds), ct: ct);
-                if (!r.Ok) return new TaskDone(t.TaskId, false, Text.Clip(r.Err, 500), r.Code);
+                var data = await Reconciler.DataOf(t.ServiceId!, t.Volumes, ct);
+                if (data.Count == 0) return new TaskDone(t.TaskId, false, "It has not stored anything on this server yet.", 1);
+                if (!await Docker.HasImage(Tools, ct)) await Docker.Pull(Tools, null, null, ct); // now, not while the service stands still
+                var need = await SizeOf(data, ct);
+                var disk = new DriveInfo(_dataDir);
+                var spare = disk.AvailableFreeSpace - disk.TotalSize / 20; // a full disk would hurt everything on this server
+                if (need * 2 > spare) return new TaskDone(t.TaskId, false, $"Not enough room on this server: the copy needs up to {Text.Bytes(need * 2)} and {Text.Bytes(Math.Max(0, spare))} can be used. Keep fewer backups, or send them to object storage.", 1);
+                // Compressing is the slow part, so do it afterwards, when the service is running again.
+                var raw = need * 3 < spare ? file + ".tar" : null;
+                try
+                {
+                    var r = await Reconciler.Still(t.ServiceId!, false, async () =>
+                    {
+                        var clock = Stopwatch.StartNew();
+                        var done = await Toolbox(data, "ro", ["-v", $"{Path.GetDirectoryName(file)}:/out"], ["tar", raw is null ? "-czf" : "-cf", $"/out/{Path.GetFileName(raw ?? file)}", "-C", "/data", "."], ct);
+                        still = clock.Elapsed.TotalSeconds;
+                        return done;
+                    }, ct);
+                    if (!r.Ok) return new TaskDone(t.TaskId, false, Text.Clip(r.Err, 500), r.Code);
+                    if (raw is not null)
+                    {
+                        await using var from = File.OpenRead(raw);
+                        await using var to = File.Create(file);
+                        await using var gz = new GZipStream(to, CompressionLevel.Fastest);
+                        await from.CopyToAsync(gz, 1 << 17, ct);
+                    }
+                }
+                finally { if (raw is not null) File.Delete(raw); }
             }
             var size = new FileInfo(file).Length;
             await _blobs.Put(t.Blob!, file, ct);
-            return new TaskDone(t.TaskId, true, "", 0, size);
+            return new TaskDone(t.TaskId, true, "", 0, size, Still: still);
         }
         finally { File.Delete(file); }
+    }
+
+    private const string Tools = "alpine:3.22";
+
+    /// <summary>Runs a command in a throwaway container that sees the data below /data, so root-owned files and any volume driver work.</summary>
+    private static Task<Proc.Result> Toolbox(List<(string Name, string Source)> data, string mode, string[] options, string[] command, CancellationToken ct) =>
+        Proc.Run("docker", ["run", "--rm", "--network", "none", .. data.SelectMany(d => new[] { "-v", $"{d.Source}:/data/{d.Name}:{mode}" }), .. options, Tools, .. command], TimeSpan.FromHours(1), ct: ct);
+
+    private static async Task<long> SizeOf(List<(string Name, string Source)> data, CancellationToken ct)
+    {
+        var r = await Toolbox(data, "ro", [], ["sh", "-c", "find /data -type f -exec stat -c %s {} + 2>/dev/null | awk '{ n += $1 + 1024 } END { printf \"%.0f\", n }'"], ct);
+        return long.TryParse(r.Out.Trim(), out var n) ? n : 0;
     }
 
     private async Task<TaskDone> Restore(RunTask t, CancellationToken ct)
@@ -404,14 +439,12 @@ public sealed class NodeHost : IAsyncDisposable
                 var (code, output) = await Docker.Exec(id, ["/bin/sh", "-c", engine.Restore], stdin: gz, ct: ct);
                 return new TaskDone(t.TaskId, code == 0, code == 0 ? "Restored." : Text.Clip(output.Trim(), 1000), code);
             }
-            foreach (var c in await Docker.List($"adj.svc={t.ServiceId}", ct)) await Docker.Stop(c.Id, 30, ct);
-            var args = new List<string> { "run", "--rm", "--network", "none", "-v", $"{file}:/in.tgz:ro" };
-            foreach (var v in t.Volumes) args.AddRange(["-v", $"{Reconciler.VolumeName(t.ServiceId!, v)}:/data/{v}"]);
-            var redis = t.Engine == "redis";
-            args.AddRange(["alpine:3.22", "sh", "-c", redis ? "rm -rf /data/data/* && gunzip -c /in.tgz > /data/data/dump.rdb" : "for d in /data/*; do find \"$d\" -mindepth 1 -delete; done; tar -xzf /in.tgz -C /data"]);
-            var r = await Proc.Run("docker", args, TimeSpan.FromSeconds(t.TimeoutSeconds), ct: ct);
-            foreach (var c in await Docker.List($"adj.svc={t.ServiceId}", ct)) await Docker.Start(c.Id, ct);
-            Reconciler.Kick(t.ServiceId!);
+            var data = await Reconciler.DataOf(t.ServiceId!, t.Volumes, ct);
+            if (data.Count == 0) return new TaskDone(t.TaskId, false, "There is nowhere to put the data yet. Deploy the service first.", 1);
+            if (!await Docker.HasImage(Tools, ct)) await Docker.Pull(Tools, null, null, ct);
+            // Look at the whole archive before touching anything: half a restore is worse than none.
+            var script = t.Engine == "redis" ? "gunzip -t /in.gz && rm -rf /data/data/* && gunzip -c /in.gz > /data/data/dump.rdb" : "tar -tzf /in.gz >/dev/null && for d in /data/*; do find \"$d\" -mindepth 1 -delete; done && tar -xzf /in.gz -C /data";
+            var r = await Reconciler.Still(t.ServiceId!, true, () => Toolbox(data, "rw", ["-v", $"{file}:/in.gz:ro"], ["sh", "-c", script], ct), ct);
             return new TaskDone(t.TaskId, r.Ok, r.Ok ? "Restored." : Text.Clip(r.Err, 1000), r.Code);
         }
         finally { File.Delete(file); }

@@ -118,7 +118,7 @@ public sealed record BuildLog(string DeploymentId, string Text) : LinkMessage;
 public sealed record BuildDone(string DeploymentId, bool Ok, string? Image, string? Site, string? Commit, string? CommitMessage, string? Error, string? Detected, int? Port, string? ImageBlob) : LinkMessage;
 public sealed record StreamData(string Stream, string Data, bool Binary = false) : LinkMessage;
 public sealed record StreamEnd(string Stream, string? Error = null) : LinkMessage;
-public sealed record TaskDone(string TaskId, bool Ok, string Output, int ExitCode, long Bytes = 0, double Seconds = 0) : LinkMessage;
+public sealed record TaskDone(string TaskId, bool Ok, string Output, int ExitCode, long Bytes = 0, double Seconds = 0, double Still = 0) : LinkMessage;
 public sealed record NodeEvent(string Kind, string? ServiceId, string Text, string? Evidence = null) : LinkMessage;
 
 // control plane → node

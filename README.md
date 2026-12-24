@@ -39,7 +39,7 @@ More servers: *Servers → Add a server* gives you one command to paste, or orde
 | **Release** | the new version takes over once it is healthy, without a dropped request. A failed one never replaces the old one. One click back |
 | **Serve** | HTTPS on its own, static sites without a container, password and visitor limits per address, requests go to whichever server runs the app |
 | **Sleep** | apps nobody visits are stopped and cost nothing; the next visitor waits about a second |
-| **Data** | Postgres, MySQL, MariaDB, Redis and MongoDB, with daily backups to any S3 storage and restore |
+| **Data** | Postgres, MySQL, MariaDB, Redis and MongoDB, with daily backups to any S3 storage and restore. Apps and compose stacks too: all volumes at one moment, without a failed request |
 | **Fleet** | servers join with one command and no open SSH port. Services move by themselves when one dies. Servers can be ordered and cancelled as needed, within a budget |
 | **Watch** | charts, logs, terminal, and problems explained in a sentence, sent to Discord, Slack, Telegram, ntfy or a webhook |
 | **Save** | tells you what costs too much: oversized limits, sleepy apps, a server you could do without |

@@ -174,6 +174,19 @@ public static partial class ComposeImporter
         return new([.. env.Values], domains, [.. services.Select(s => s.Key)], required);
     }
 
+    /// <summary>The container that should answer at an address, when the file itself does not say: the one with a port.</summary>
+    public static (string Container, int Port) Front(string yaml, string host)
+    {
+        var open = ((JsonObject)Yaml.ToJson(yaml)!["services"]!).Select(s => (Name: s.Key, Port: FirstPort(s.Value), Published: s.Value?["ports"] is JsonArray { Count: > 0 })).Where(s => s.Port is not null).ToList();
+        if (open.Count > 1 && open.Where(s => s.Published).ToList() is { Count: 1 } one) open = one;
+        return open.Count switch
+        {
+            1 => (open[0].Name, open[0].Port!.Value),
+            0 => throw new Refusal($"No container in this stack names a port, so nothing can answer at {host}. Add for example expose: [\"3000\"] to the right one."),
+            _ => throw new Refusal($"Which container should answer at {host}? {string.Join(", ", open.Select(s => $"{s.Name} ({s.Port})"))} have a port. Leave out the domain here and use domain.add with a container and a port."),
+        };
+    }
+
     private static int? FirstPort(JsonNode? svc)
     {
         foreach (var list in new[] { svc?["expose"], svc?["ports"] })
@@ -271,6 +284,14 @@ public static class ComposeRenderer
     }
 
     public static List<string> ReachOf(Service s, Vault vault) => Reach.Of((JsonObject)Yaml.ToJson(s.Source.Compose!)!, s.Env.ToDictionary(e => e.Key, e => vault.Unseal(e.Value)));
+
+    /// <summary>Where a stack stores things: its own volumes, and the folders next to its compose file.</summary>
+    public static List<string> KeepsOf(Service s, Vault vault)
+    {
+        var bundle = JsonNode.Parse(Render(s, "", vault))!;
+        var volumes = (bundle["compose"]!["volumes"] as JsonObject ?? []).Where(v => v.Value?["external"]?.GetValueKind() != JsonValueKind.True).Select(v => v.Key);
+        return [.. volumes, .. ((JsonObject)bundle["files"]!).Where(f => f.Value is null).Select(f => "./" + f.Key[(f.Key.IndexOf('/') + 1)..].Replace('~', '/'))];
+    }
 
     private static IEnumerable<string> VolumeNames(JsonNode? volumes) =>
         (volumes as JsonArray ?? []).Select(v => v is JsonObject o ? o["type"]?.ToString() is null or "volume" ? o["source"]?.ToString() : null : v?.ToString().Split(':') is { Length: > 1 } p && Named(p[0]) ? p[0] : null).OfType<string>();

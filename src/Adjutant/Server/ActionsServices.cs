@@ -133,7 +133,7 @@ public sealed partial class Actions
             var users = _c.Planner.Dependants(s).ToList();
             if (users.Count > 0) throw new Refusal($"{string.Join(", ", users.Select(u => u.Name))} still refer{(users.Count == 1 ? "s" : "")} to {s.Name} in their environment. Change that first.", 409);
             await _c.DeleteService(s, a.DeleteData, c.Ct);
-            return $"Deleted {s.Project}/{s.Name}{(a.DeleteData ? " and its data" : s.Volumes.Count > 0 ? "; its volumes are kept on the node" : "")}.";
+            return $"Deleted {s.Project}/{s.Name}{(a.DeleteData ? " and its data" : s.KeepsData ? "; its data is kept on the server" : "")}.";
         });
 
         // ── Looking inside ──────────────────────────────────────────────────
@@ -321,7 +321,7 @@ public sealed partial class Actions
         if (a.Volumes is { } vols)
         {
             foreach (var (n, path) in vols) { if (Ids.Slug(n) != n) throw new Refusal($"Volume name '{n}' may only contain lowercase letters, digits and dashes."); if (!path.StartsWith('/')) throw new Refusal($"Volume '{n}' needs an absolute path inside the container."); }
-            s = s with { Volumes = [.. vols.Select(v => new Volume(v.Key, v.Value))] };
+            s = s with { Volumes = [.. vols.Select(v => new Volume(v.Key, v.Value))], Backup = s.Backup ?? (vols.Count > 0 ? BackupPolicy.Files : null) };
         }
         if (a.PublishPorts is { } ports) s = s with { Ports = [.. ports.Select(x => new PublishedPort(int.TryParse(x.Key, out var h) ? Between(h, 1, 65535, "host port") : throw new Refusal($"'{x.Key}' is not a port."), Between(x.Value, 1, 65535, "container port")))] };
         if (a.HealthPath is { Length: > 0 } hp && hp[0] != '/') throw new Refusal("healthPath starts with a slash, like /healthz.");
@@ -409,6 +409,7 @@ public sealed partial class Actions
         foreach (var x in s.Domains) sb.AppendLine($"address   {_c.UrlOf(x)}{(x.PathPrefix == "/" ? "" : x.PathPrefix)}{(x.BasicAuth is null ? "" : " (password)")}{(x.RateLimit > 0 ? $" ({x.RateLimit}/min per client)" : "")}");
         if (s.Env.Count > 0) sb.AppendLine($"env       {string.Join(", ", s.Env.Select(e => e.Key))}");
         foreach (var v in s.Volumes) sb.AppendLine($"volume    {v.Name} at {v.MountPath}");
+        foreach (var v in s.Source.Keeps ?? []) sb.AppendLine($"volume    {v}");
         foreach (var j in s.Jobs) sb.AppendLine($"job       {j.Name}: {j.Schedule} → {j.Command}{(j.LastRun is { } l ? $" (last {Text.Ago(l)}, exit {j.LastExit})" : "")}");
         if (s.Backup is { Enabled: true } b) sb.AppendLine($"backup    {b.Schedule}, keeps {b.Keep}");
         return sb.ToString().TrimEnd();

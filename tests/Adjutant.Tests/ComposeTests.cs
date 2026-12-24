@@ -72,4 +72,30 @@ public class ComposeTests
     [Theory]
     [InlineData("")] [InlineData("just text")] [InlineData("services:\n")] [InlineData("services:\n  a: 5\n")] [InlineData("services: [\n")]
     public void Nonsense_is_refused_in_words(string yaml) => Assert.Throws<Refusal>(() => ComposeImporter.Import(yaml, "s", "example.test", null, Vault));
+
+    [Theory]
+    [InlineData("services: { web: { image: a, ports: ['8080:80'] }, db: { image: b } }", "web", 80)]
+    [InlineData("services: { web: { image: a, ports: ['127.0.0.1:8080:3000/tcp'] }, db: { image: b, expose: [5432] } }", "web", 3000)]
+    [InlineData("services: { db: { image: b }, api: { image: a, expose: ['4000'] } }", "api", 4000)]
+    public void An_address_goes_to_the_container_with_a_port(string yaml, string container, int port) => Assert.Equal((container, port), ComposeImporter.Front(yaml, "x.test"));
+
+    [Theory]
+    [InlineData("services: { web: { image: a } }", "names a port")]
+    [InlineData("services: { a: { image: a, ports: ['80'] }, b: { image: b, ports: ['81'] } }", "a (80), b (81)")]
+    public void An_address_that_could_mean_anything_is_asked_about(string yaml, string says) => Assert.Contains(says, Assert.Throws<Refusal>(() => ComposeImporter.Front(yaml, "x.test")).Message);
+
+    [Fact]
+    public void It_knows_what_a_stack_keeps()
+    {
+        var s = new Service { Id = "svc_1", Project = "p", Name = "s", Kind = ServiceKind.Compose, WebhookSecret = "", Source = new Source { Type = SourceType.Compose, Compose = """
+            services:
+              app:
+                image: a
+                volumes: [ "data:/data", "./uploads/big:/up", "/etc/localtime:/etc/localtime:ro", { type: bind, source: ./app.conf, target: /app.conf, content: "x = 1" }, theirs:/theirs ]
+            volumes: { theirs: { external: true } }
+            """ } };
+        Assert.Equal(["./uploads/big", "data"], ComposeRenderer.KeepsOf(s, Vault).Order());
+        Assert.False(s.KeepsData);
+        Assert.True((s with { Source = s.Source with { Keeps = ["data"] } }).KeepsData);
+    }
 }

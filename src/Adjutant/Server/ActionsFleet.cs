@@ -123,10 +123,10 @@ public sealed partial class Actions
 
         // ── Backups ─────────────────────────────────────────────────────────
 
-        Add("backup.run", Risk.Write, "Back up a database or a service's volumes now", A.ServiceArgs, async (c, a) => { var s = c.Service(a.Service); var r = await _c.Backup(s, c.Ct); return r.Ok ? new Reply($"Backed up {s.Project}/{s.Name}: {Text.Bytes(r.Bytes)} in {r.Seconds:0.#}s, stored in {(r.Location!.StartsWith("s3:", StringComparison.Ordinal) ? "object storage" : "the control plane's disk")}.", J.Node(r, J.Wire.BackupRun), $"Backed up {s.Project}/{s.Name}, {Text.Bytes(r.Bytes)}.") : throw new Refusal("The backup failed: " + r.Error, 500); });
+        Add("backup.run", Risk.Write, "Back up a database, or everything a service or stack has stored, now", A.ServiceArgs, async (c, a) => { var s = c.Service(a.Service); var r = await _c.Backup(s, c.Ct); return r.Ok ? new Reply($"Backed up {s.Project}/{s.Name}: {Text.Bytes(r.Bytes)} in {r.Seconds:0.#}s{(r.Still > 0 ? $" (it stood still for {Math.Max(0.1, r.Still):0.#}s of that)" : "")}, stored in {(r.Location!.StartsWith("s3:", StringComparison.Ordinal) ? "object storage" : "the control plane's disk")}.", J.Node(r, J.Wire.BackupRun), $"Backed up {s.Project}/{s.Name}, {Text.Bytes(r.Bytes)}.") : throw new Refusal("The backup failed: " + r.Error, 500); });
         Add("backup.list", Risk.Read, "Backups of a service", A.ServiceArgs, (c, a) => { var s = c.Service(a.Service); var l = _c.Store.Backups.All.Where(b => b.ServiceId == s.Id).OrderByDescending(b => b.At).ToList(); return new Reply(Text.Table(["id", "when", "size", "result"], l.Select(b => new[] { b.Id, Text.Ago(b.At), Text.Bytes(b.Bytes), b.Ok ? "ok" : Text.Clip(b.Error, 80) })), J.Array(l, J.Wire.BackupRun)); });
         Add("backup.restore", Risk.Destructive, "Overwrite a service's data with a backup. Takes a safety backup first", A.RestoreArgs, async (c, a) => { var s = c.Service(a.Service); return await _c.Restore(s, a.Backup, c.Ct); });
-        Add("backup.policy", Risk.Write, "Change when backups run and how many are kept", A.BackupPolicyArgs, (c, a) => { var s = c.Service(a.Service); if (a.Schedule is not null) Cron.Parse(a.Schedule); if (s.Volumes.Count == 0 && s.Engine is null) throw new Refusal($"{s.Name} keeps no data."); var p = (s.Backup ?? new BackupPolicy()) with { Enabled = a.Enabled }; if (a.Schedule is not null) p = p with { Schedule = a.Schedule }; if (a.Keep is { } k) p = p with { Keep = Math.Clamp(k, 1, 365) }; _c.Store.Services.Edit(s.Id, x => x with { Backup = p }); return $"{s.Project}/{s.Name}: backups {(p.Enabled ? $"on schedule {p.Schedule}, keeping {p.Keep}" : "off")}."; });
+        Add("backup.policy", Risk.Write, "Change when backups run and how many are kept", A.BackupPolicyArgs, (c, a) => { var s = c.Service(a.Service); if (a.Schedule is not null) Cron.Parse(a.Schedule); if (!s.KeepsData) throw new Refusal($"{s.Name} keeps no data."); var p = (s.Backup ?? new BackupPolicy()) with { Enabled = a.Enabled }; if (a.Schedule is not null) p = p with { Schedule = a.Schedule }; if (a.Keep is { } k) p = p with { Keep = Math.Clamp(k, 1, 365) }; _c.Store.Services.Edit(s.Id, x => x with { Backup = p }); return $"{s.Project}/{s.Name}: backups {(p.Enabled ? $"on schedule {p.Schedule}, keeping {p.Keep}" : "off")}."; });
 
         Add("backup.platform", Risk.Write, "Copy the control plane's own state to object storage now. It also happens every night", A.NoArgs, async (c, _) => { await _c.SaveState(c.Ct); return new Reply("Copied. With the recovery key (sudo adj recovery-key), `adj recover` rebuilds this control plane on any server.", null, "Copied the control plane's own state to object storage."); }, fleet: true);
 
@@ -219,7 +219,12 @@ public sealed partial class Actions
         var r = ComposeImporter.Import(yaml, stackName, _c.Planner.BaseDomain(), port, _c.Vault, existing?.Env);
         var domains = existing?.Domains.Count > 0 ? existing.Domains : r.Domains;
         var values = r.Env;
-        if (domain is { Length: > 0 } && domains.Count > 0)
+        if (domain is { Length: > 0 } && domains.Count == 0)
+        {
+            var (container, at) = ComposeImporter.Front(yaml, CleanHost(domain));
+            domains = [new Domain { Host = Claim(c, CleanHost(domain), "/", existing?.Id), Port = at, ComposeService = container }];
+        }
+        else if (domain is { Length: > 0 })
         {
             // The generated hostname is baked into URL variables too, so swap it everywhere.
             var (from, to) = (domains[0].Host, Claim(c, CleanHost(domain), "/", existing?.Id));
@@ -229,7 +234,8 @@ public sealed partial class Actions
         s = s with { Source = new Source { Type = SourceType.Compose, Compose = yaml, Template = template }, Env = env is null ? values : MergeEnv(values, env), Domains = domains };
         var reach = ComposeRenderer.ReachOf(s, _c.Vault);
         c.MayReach(reach);
-        s = s with { Source = s.Source with { Reach = reach.Count == 0 ? null : reach } };
+        var keeps = ComposeRenderer.KeepsOf(s, _c.Vault);
+        s = s with { Source = s.Source with { Reach = reach.Count == 0 ? null : reach, Keeps = keeps.Count == 0 ? null : keeps }, Backup = s.Backup ?? (keeps.Count > 0 ? BackupPolicy.Files : null) };
         var missing = r.Required.Where(k => s.Env.FirstOrDefault(e => e.Key == k) is null or { Value: "" }).ToList();
         if (existing is null) Save(s, project); else { _c.Store.Services.Edit(s.Id, _ => s); _c.DomainsChanged(); }
         var reply = await Finish(c, _c.Deployer.Start(s, c.Actor, existing is null ? template is null ? "Created" : $"Installed {template}" : "Stack changed"), wait, existing is not null ? $"Changed the stack {project}/{name}." : template is null ? $"Created the stack {project}/{name}." : $"Installed {project}/{name} from the catalogue.");

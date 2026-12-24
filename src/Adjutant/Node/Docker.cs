@@ -52,6 +52,8 @@ public sealed record DkCreated { public string Id { get; set; } = ""; }
 public sealed record DkMessage { [JsonPropertyName("message")] public string Message { get; set; } = ""; }
 public sealed record DkExecInspect { public int? ExitCode { get; init; } public bool Running { get; init; } }
 public sealed record DkInfo { public string Name { get; set; } = ""; public string ServerVersion { get; init; } = ""; public string OperatingSystem { get; init; } = ""; public string Architecture { get; init; } = ""; public string KernelVersion { get; init; } = ""; public int NCPU { get; init; } public long MemTotal { get; init; } public string CgroupVersion { get; init; } = ""; public string CgroupDriver { get; init; } = ""; public string DockerRootDir { get; init; } = ""; }
+public sealed record DkVolume { public string Name { get; init; } = ""; public Dictionary<string, string>? Labels { get; init; } }
+public sealed record DkVolumes { public DkVolume[]? Volumes { get; init; } }
 public sealed record DkNetwork { public string Name { get; set; } = ""; public string Id { get; init; } = ""; public DkIpam? IPAM { get; init; } public Dictionary<string, string>? Labels { get; init; } }
 public sealed record DkIpam { public DkIpamConfig[]? Config { get; init; } }
 public sealed record DkIpamConfig { public string? Subnet { get; init; } public string? Gateway { get; init; } }
@@ -106,6 +108,7 @@ public sealed record DkExecStart { public bool Detach { get; init; } public bool
 [JsonSerializable(typeof(DkMessage))]
 [JsonSerializable(typeof(DkInfo))]
 [JsonSerializable(typeof(DkNetwork[]))]
+[JsonSerializable(typeof(DkVolumes))]
 [JsonSerializable(typeof(DkEvent))]
 [JsonSerializable(typeof(DkProgress))]
 [JsonSerializable(typeof(DkCreate))]
@@ -195,6 +198,9 @@ public sealed class Docker : IDisposable
 
     public async Task Start(string id, CancellationToken ct = default) => (await Send(HttpMethod.Post, $"/containers/{id}/start", null, ct)).Dispose();
     public async Task Stop(string id, int seconds, CancellationToken ct = default) => (await Send(HttpMethod.Post, $"/containers/{id}/stop?t={seconds}", null, ct, HttpStatusCode.NotFound)).Dispose();
+    /// <summary>Freezes every process of a container where it stands. One that ended meanwhile is as still as can be.</summary>
+    public async Task Pause(string id, CancellationToken ct = default) => (await Send(HttpMethod.Post, $"/containers/{id}/pause", null, ct, HttpStatusCode.NotFound, HttpStatusCode.Conflict)).Dispose();
+    public async Task Unpause(string id, CancellationToken ct = default) => (await Send(HttpMethod.Post, $"/containers/{id}/unpause", null, ct, HttpStatusCode.NotFound, HttpStatusCode.Conflict)).Dispose();
     public async Task Remove(string id, CancellationToken ct = default) => (await Send(HttpMethod.Delete, $"/containers/{id}?force=1", null, ct, HttpStatusCode.NotFound, HttpStatusCode.Conflict)).Dispose();
 
     public async Task Rename(string id, string name, CancellationToken ct = default) => (await Send(HttpMethod.Post, $"/containers/{id}/rename?name={Uri.EscapeDataString(name)}", null, ct)).Dispose();
@@ -422,6 +428,7 @@ public sealed class Docker : IDisposable
 
     public Task<DkNetwork[]> ManagedNetworks(CancellationToken ct = default) => Get($"/networks?filters={Filters(("label", "adj.managed=1"))}", Json.DkNetworkArray, ct);
     public async Task RemoveNetwork(string id, CancellationToken ct = default) => (await Send(HttpMethod.Delete, $"/networks/{id}", null, ct, HttpStatusCode.NotFound, HttpStatusCode.Forbidden, HttpStatusCode.Conflict)).Dispose();
+    public async Task<DkVolume[]> Volumes(string label, CancellationToken ct = default) => (await Get($"/volumes?filters={Filters(("label", label))}", Json.DkVolumes, ct)).Volumes ?? [];
     public async Task RemoveVolume(string name, CancellationToken ct = default) => (await Send(HttpMethod.Delete, $"/volumes/{Uri.EscapeDataString(name)}", null, ct, HttpStatusCode.NotFound, HttpStatusCode.Conflict)).Dispose();
 
     public async IAsyncEnumerable<DkEvent> Events([EnumeratorCancellation] CancellationToken ct)
