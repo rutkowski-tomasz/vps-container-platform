@@ -381,6 +381,7 @@ public sealed class NodeHost : IAsyncDisposable
         var file = Path.Combine(_dataDir, "tmp", t.Blob!);
         Directory.CreateDirectory(Path.GetDirectoryName(file)!);
         double still = 0;
+        var nameless = false;
         try
         {
             if (t.Engine is not null && Engine.All.TryGetValue(t.Engine, out var engine))
@@ -395,6 +396,7 @@ public sealed class NodeHost : IAsyncDisposable
             {
                 var data = await Reconciler.DataOf(t.ServiceId!, t.Volumes, t.Whole, ct);
                 if (data.Count == 0) return new TaskDone(t.TaskId, false, NothingYet, 1);
+                nameless = data.Any(d => d.Name[0] == '@');
                 if (!await Docker.HasImage(Tools, ct)) await Docker.Pull(Tools, null, null, ct); // now, not while the service stands still
                 var need = await SizeOf(t.ServiceId!, data, ct);
                 var spare = Spare();
@@ -423,13 +425,15 @@ public sealed class NodeHost : IAsyncDisposable
             }
             var size = new FileInfo(file).Length;
             await _blobs.Put(t.Blob!, file, ct);
-            return new TaskDone(t.TaskId, true, "", 0, size, Still: still);
+            return new TaskDone(t.TaskId, true, nameless ? Nameless : "", 0, size, Still: still);
         }
         finally { File.Delete(file); }
     }
 
     private const string Tools = "alpine:3.22";
     public const string NothingYet = "It has not stored anything on this server yet.";
+    /// <summary>Docker cannot give such volumes back to a service that returns.</summary>
+    public const string Nameless = "Some of it is in volumes without a name.";
 
     private static async Task<long> Unpacked(string gz, CancellationToken ct)
     {

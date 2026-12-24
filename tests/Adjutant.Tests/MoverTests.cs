@@ -145,6 +145,35 @@ public sealed class MoverTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task It_goes_back_to_the_old_copy_when_a_person_says_so()
+    {
+        Assert.Contains("No server has an old copy", (await Assert.ThrowsAsync<Refusal>(() => Back(to: "borealis"))).Message);
+        await Move();
+        Assert.Equal("node_atlas", Db.OldCopy!.Node);
+        var token = new ApiToken { Id = "tok_1", Name = "bot", Hash = "h", Scope = Risk.Write, CreatedAt = DateTimeOffset.UtcNow };
+        Assert.Contains("written since on borealis", (await Back(token)).Text); // it only asked
+        Assert.Equal("node_borealis works", Place);
+        var before = Log().Length;
+        var said = (await Back()).Text;
+        Assert.StartsWith("Moved main/db from borealis to atlas. It uses the data that was there since", said);
+        Assert.Equal("node_atlas works", Place);
+        Assert.DoesNotContain(Log().Skip(before), l => l.EndsWith("backup") || l.EndsWith("restore"));
+        Assert.Equal("node_borealis", Db.OldCopy!.Node); // and the other way round it works as well
+
+        Task<Reply> Back(ApiToken? by = null, string to = "atlas") => _f.Do("service.move", new() { ["service"] = "main/db", ["node"] = to, ["oldCopy"] = true }, by);
+    }
+
+    [Fact]
+    public async Task The_old_copy_helps_when_the_new_server_dies()
+    {
+        await Move();
+        _f.C.Hub.Detach("node_borealis", _f.Nodes["borealis"]);
+        Assert.Contains("borealis is offline", (await Assert.ThrowsAsync<Refusal>(() => Move("atlas"))).Message);
+        Assert.StartsWith("Moved", (await _f.Do("service.move", new() { ["service"] = "main/db", ["node"] = "atlas", ["oldCopy"] = true })).Text);
+        Assert.Equal("node_atlas works", Place);
+    }
+
+    [Fact]
     public async Task Nothing_gets_in_between_while_it_arrives()
     {
         _slow = true;

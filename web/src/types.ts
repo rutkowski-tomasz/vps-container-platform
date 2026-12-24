@@ -11,7 +11,7 @@ export type Service = {
   build: { mode: string; dockerfile?: string; buildCommand?: string; startCommand?: string; outputDir?: string };
   port?: number; command?: string; replicas: number; memoryMb: number; cpu: number; env: Env[]; volumes: { name: string; mountPath: string }[]; ports: { host: number; container: number }[];
   health: { path?: string; graceSeconds: number }; domains: Domain[]; jobs: Job[]; backup?: { schedule: string; keep: number; enabled: boolean };
-  previews: { enabled: boolean }; previewOf?: string; previewNumber?: number; sleepAfterSeconds: number; autoDeploy: boolean; stopped: boolean; node?: string; placement: string[]; moving?: { to: string }; activeDeployment?: string; webhookSecret?: string; createdAt: string;
+  previews: { enabled: boolean }; previewOf?: string; previewNumber?: number; sleepAfterSeconds: number; autoDeploy: boolean; stopped: boolean; node?: string; placement: string[]; moving?: { to: string }; oldCopy?: { node: string; at: string }; activeDeployment?: string; webhookSecret?: string; createdAt: string;
   state: State; running: number; error?: string; urls: string[]; load?: Load; release?: number;
 };
 /** [cpu %, memory MB, disk GB, in KB/s, out KB/s, load, memory pressure %, io pressure %] */

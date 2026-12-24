@@ -20,6 +20,7 @@ up() {
   docker network create --subnet 172.31.7.0/24 adj-fleet >/dev/null
   # The servers see a registry mirror with just these images, so nothing depends on the internet or its rate limits.
   docker run -d --name adj-registry --network adj-fleet --ip 172.31.7.5 -p 127.0.0.1:5007:5000 registry:3 >/dev/null
+  for _ in $(seq 100); do curl -sf http://127.0.0.1:5007/v2/ >/dev/null && break; sleep .1; done
   for i in $images; do
     docker image inspect "$i" >/dev/null 2>&1 || docker pull -q "$i" >/dev/null
     case $i in */*) to=$i ;; *) to=library/$i ;; esac

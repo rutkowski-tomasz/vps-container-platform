@@ -222,9 +222,9 @@ test("a database and a stack move to another server with everything they keep", 
 
 test("a stack moves whole: volumes without a name too, and it stays if something would be left out", async () => {
   const yaml = (volumes: string, top = "") => `services:\n  box:\n    image: alpine:3.22\n    init: true\n    command: ["sleep", "infinity"]\n    volumes: [${volumes}]\n${top}`;
-  const deploy = (y: string) => call("compose.deploy", { name: "odd", project: "fleet", yaml: y, node: "vps2" });
+  const deploy = (y: string, node?: string) => call("compose.deploy", { name: "odd", project: "fleet", yaml: y, node });
   const inOdd = async (command: string) => (await call("service.exec", { service: "fleet/odd", container: "box", command })).data.output.trim();
-  await deploy(yaml(`"/nameless", "before:/named"`, "volumes: { before: {} }\n"));
+  await deploy(yaml(`"/nameless", "before:/named"`, "volumes: { before: {} }\n"), "vps2");
   await inOdd("echo nameless > /nameless/f; echo before > /named/f");
   await deploy(yaml(`"/nameless", "after:/named"`, "volumes: { after: {} }\n")); // the volume 'before' lies around from now on
   expect(await inOdd("cat /nameless/f; ls /named")).toBe("nameless");
@@ -247,8 +247,9 @@ test("a move that is cut off ends where it began, and can be done again", async 
   const going = call("service.move", { service: "fleet/db", node: "vps2" }).then(() => "moved", (e) => e.message);
   await until("it to stand still", async () => (await service("fleet/db")).stopped, 60);
   on(1, "systemctl kill -s KILL adjutant");
+  const killed = new Date().toISOString();
   expect(await going).not.toBe("moved");
-  await until("the control plane", async () => (await nodes()).every((n) => n.status === "online"), 60);
+  await until("everybody to report again", async () => (await nodes()).every((n) => n.status === "online" && n.lastSeen > killed), 60);
   await until("the database", async () => (await rows()) === had, 60);
   expect([await home("fleet/db"), (await service("fleet/db")).stopped]).toEqual(["vps1", false]);
   expect((await call("incident.list")).data.some((i: any) => i.kind === "move" && /did not move/.test(i.title))).toBe(true);
@@ -326,6 +327,10 @@ test("a lost server: its services come up elsewhere, and it is welcome back", as
   await Bun.sleep(3000);
   expect((await service("fleet/moving")).placement).toEqual([(await node("vps3")).id]);
   await until("vps1 to route there", async () => (await via(1, "moving.fleet.localhost")).status === 200);
+  const had = await rows();
+  await call("service.move", { service: "fleet/db", node: "vps3" });
+  await until("the database on vps3", async () => (await rows()) === had, 60);
+  await call("service.exec", { service: "fleet/client", command: `psql "$DATABASE_URL" -c "insert into b values ('new')"` });
   const t0 = performance.now();
   expect(sh("docker", "network", "disconnect", "-f", "adj-fleet", "vps3").code).toBe(0);
   // Replicated services lose nothing but the odd slow request while the edge learns.
@@ -334,11 +339,21 @@ test("a lost server: its services come up elsewhere, and it is welcome back", as
   const at = () => ((performance.now() - t0) / 1000).toFixed(0);
   await until("the alarm", async () => (await call("incident.list")).data.some((i: any) => i.kind === "offline" && /vps3/.test(i.title)), 130);
   console.log(`      reported offline after ${at()} s`);
+  // The database had moved there a moment ago, so its old server still has almost everything.
+  expect(await call("service.move", { service: "fleet/db", node: "vps2" }).then(() => "moved", (e) => e.message)).toContain("vps3 is offline");
+  console.log(`      ${(await call("service.move", { service: "fleet/db", node: "vps2", oldCopy: true })).text}`);
+  const inDb = async () => (await call("service.exec", { service: "fleet/db", command: `psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atc "select count(*) from b"` })).data.output.trim();
+  await until("the database to answer from its old copy", async () => (await inDb()) === had, 60); // the client sits on vps3
   await until("the service to be back", async () => { const s = await service("fleet/moving"); return !s.placement.includes((await node("vps3")).id) && (await via(1, "moving.fleet.localhost", "/", { signal: AbortSignal.timeout(5000) })).status === 200; }, 180);
   console.log(`      serving elsewhere after ${at()} s`);
   expect(sh("docker", "network", "connect", "--ip", ip(3), "adj-fleet", "vps3").code).toBe(0);
   await until("it to return", async () => (await node("vps3")).status === "online", 90);
   await until("its stale copy to go", async () => on(3, "docker ps --format '{{.Names}}' | grep -c moving").out === "0");
+  await until("its stale database to go", async () => containers(3, "fleet-db") === "");
+  await call("service.move", { service: "fleet/db", node: "vps3", oldCopy: true }); // what was written there is not lost
+  await until("the newer data", async () => +(await rows()) === +had + 1, 60);
+  await call("service.move", { service: "fleet/db", node: "vps2", oldCopy: true });
+  await until("the older data", async () => (await rows()) === had, 60);
   expect((await call("incident.list")).data.some((i: any) => i.kind === "offline")).toBe(false);
   await until("the pinned service", async () => (await via(1, "pinned.fleet.localhost")).status === 200);
 }, T);

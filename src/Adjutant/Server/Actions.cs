@@ -239,7 +239,7 @@ public sealed partial class Actions
             "service.rollback" => $"Roll {s} back{(V("release") is { Length: > 0 } n ? $" to release {n}" : "")}",
             "service.restart" or "service.stop" or "service.start" => $"{char.ToUpperInvariant(def.Name[8])}{def.Name[9..]} {s}",
             "service.scale" => $"Run {V("replicas")} replicas of {s}",
-            "service.move" => $"Move {s} to {V("node")}",
+            "service.move" => $"Move {s} to {V("node")}{(On("oldCopy") ? ", back to the old data there, without what was written since" : "")}",
             "service.delete" => $"Delete {s} and {(On("deleteData") ? "all its data" : "keep its volumes")}",
             "service.exec" => $"Run “{V("command")}” inside {s}",
             "database.create" => $"Create a {V("engine")} database {Of(a.ContainsKey("name") ? "name" : "engine")}",

@@ -13,12 +13,14 @@ public sealed class Mover(Control c)
     private readonly SemaphoreSlim _turn = new(1, 1); // disks and the way through the control plane are shared
 
     /// <summary>Reasons that are known before anything starts.</summary>
-    public void Check(Service s, FleetNode to)
+    public void Check(Service s, FleetNode to, bool old = false)
     {
         var from = From(s);
         if (from.Id == to.Id) throw new Refusal($"{s.Name} is on {to.Name} already.", 409);
         if (s.Moving is { } m) throw new Refusal($"{s.Name} is moving to {c.Store.Nodes.Find(m.To)?.Name} right now.", 409);
-        foreach (var n in new[] { from, to }) if (!c.Hub.IsConnected(n.Id)) throw new Refusal($"{n.Name} is offline. The data of {s.Name} can only travel while both servers are there.", 409);
+        if (old && s.OldCopy?.Node != to.Id) throw new Refusal(s.OldCopy is { } o ? $"The old copy of {s.Name} is on {c.Store.Nodes.Find(o.Node)?.Name}, not on {to.Name}." : $"No server has an old copy of {s.Name} to go back to.", 409);
+        if (old && !c.Hub.IsConnected(to.Id)) throw new Refusal($"{to.Name} is offline.", 409);
+        foreach (var n in new[] { from, to }) if (!old && !c.Hub.IsConnected(n.Id)) throw new Refusal($"{n.Name} is offline. The data of {s.Name} can only travel while both servers are there.", 409);
         if (c.Store.Deployments.All.Any(d => d.ServiceId == s.Id && !Deployer.Terminal(d.Status))) throw new Refusal($"A release of {s.Name} is under way. Move it when that is done.", 409);
         if (c.IsRestoring(s.Id)) throw new Refusal($"{s.Name} is being restored. Move it when that is done.", 409);
         if (!Fits(s, from, to)) throw new Refusal($"{from.Name} has an {from.Facts.Arch} processor and {to.Name} {to.Facts.Arch}, and what {s.Name} stores or runs is made for one kind. Create it on {to.Name} and import its data there.", 409);
@@ -40,7 +42,8 @@ public sealed class Mover(Control c)
 
     /// <summary>Does the whole move and says how it went. Failures leave the service where it was.</summary>
     /// <param name="where">Decides when it is this service's turn, because an earlier move may have changed the answer. Null means that there is nothing to do.</param>
-    public async Task<string> Move(string id, Func<Service, FleetNode?> where, Actor by, CancellationToken ct)
+    /// <param name="old">Go back to the copy that an earlier move left there, instead of bringing the data along.</param>
+    public async Task<string> Move(string id, Func<Service, FleetNode?> where, Actor by, CancellationToken ct, bool old = false)
     {
         await _turn.WaitAsync(ct);
         IDisposable? turn = null;
@@ -50,10 +53,11 @@ public sealed class Mover(Control c)
             var s = c.Store.Services.Get(id);
             var name = $"{s.Project}/{s.Name}";
             if (where(s) is not { } to) return $"{name} has moved already.";
-            try { Check(s, to); }
+            try { Check(s, to, old); }
             catch (Refusal e) { c.Watch.Open("move", id, Severity.Warning, $"{name} could not move to {to.Name}", e.Message, null); throw; } // it waited, so nobody may be listening any more
             var from = From(s);
-            var before = On(id, from.Id, s)?.State;
+            var there = c.Hub.IsConnected(from.Id); // going back to an old copy is most needed when it is not
+            var before = old ? null : On(id, from.Id, s)?.State;
             var back = true; // whether the old place is still the right one
             c.Say(by, "move", name, $"Moving {name} from {from.Name} to {to.Name}. It works on while {to.Name} gets ready.");
             try
@@ -61,8 +65,7 @@ public sealed class Mover(Control c)
                 s = Edit(id, x => x with { Moving = new Move(to.Id, x.Stopped, from.Id) });
                 var volumes = s.Volumes.Select(v => v.Name).ToList();
                 RunTask Task(string kind, int seconds) => new() { TaskId = Ids.New("task"), Kind = kind, ServiceId = id, Blob = blob, Volumes = volumes, Whole = true, TimeoutSeconds = seconds };
-                var can = await c.Hub.Run(from.Id, Task("movable", 60), ct);
-                if (!can.Ok) throw new Refusal(can.Output, 409);
+                if (there && await c.Hub.Run(from.Id, Task("movable", 60), ct) is { Ok: false } no) throw new Refusal(no.Output, 409);
                 await c.EnsureImageBlob(s, [to.Id]);
                 c.Planner.PushNow();
                 var asked = Stopwatch.StartNew(); // news from an earlier attempt may still be on its way
@@ -72,10 +75,10 @@ public sealed class Mover(Control c)
                 var still = Stopwatch.StartNew();
                 Edit(id, x => x with { Stopped = true });
                 c.Planner.PushNow();
-                await Until(() => On(id, from.Id, s) is { State: RunState.Stopped }, Halt, $"It did not stop on {from.Name}.", ct);
-                var at = DateTimeOffset.UtcNow;
-                var copy = await c.Hub.Run(from.Id, Task("backup", 3600), ct);
-                if (!copy.Ok && copy.Output != Node.NodeHost.NothingYet) throw new Refusal($"Its data could not be copied: {copy.Output}", 500);
+                if (there) await Until(() => On(id, from.Id, s) is { State: RunState.Stopped }, Halt, $"It did not stop on {from.Name}.", ct);
+                var at = there ? DateTimeOffset.UtcNow : from.LastSeen ?? DateTimeOffset.UtcNow;
+                var copy = old ? new TaskDone("", false, "", 0) : await c.Hub.Run(from.Id, Task("backup", 3600), ct);
+                if (!old && !copy.Ok && copy.Output != Node.NodeHost.NothingYet) throw new Refusal($"Its data could not be copied: {copy.Output}", 500);
                 var behind = "";
                 if (copy.Ok)
                 {
@@ -97,19 +100,21 @@ public sealed class Mover(Control c)
                     back = true;
                     throw new Refusal(trouble, 500);
                 }
-                Edit(id, x => x with { Moving = null });
+                var reusable = (copy.Ok || old) && copy.Output != Node.NodeHost.Nameless;
+                Edit(id, x => x with { Moving = null, OldCopy = reusable ? new OldCopy(from.Id, at) : null });
                 c.Planner.PushNow();
                 c.Remember(); // a control plane that is rebuilt has to know the new place, or it would start the old copy
-                var kept = copy.Ok ? $" {from.Name} still has the copy of its data from {at:HH:mm} UTC." : "";
+                var kept = copy.Ok || old ? $" {from.Name} still has the copy of its data from {at:HH:mm} UTC." : "";
+                var back2 = reusable && !up ? " service.move with oldCopy=true goes back to that one." : "";
                 if (!up)
                 {
-                    var how = $"{name} is on {to.Name} now, but {trouble}. It stays there, because it may have new data already.{kept}";
+                    var how = $"{name} is on {to.Name} now, but {trouble}. It stays there, because it may have new data already.{kept}{back2}";
                     c.Watch.Open("move", id, Severity.Warning, $"{name} moved to {to.Name} and is not well", how, null);
                     c.Say(by, "moved", name, how);
                     return how;
                 }
                 c.Watch.Close("move", id);
-                var said = $"Moved {name} from {from.Name} to {to.Name}.{(copy.Ok ? $" It stood still for {Text.Span(still.Elapsed)} while {Text.Bytes(copy.Bytes)} travelled." : "")}{behind}{kept}";
+                var said = $"Moved {name} from {from.Name} to {to.Name}.{(copy.Ok ? $" It stood still for {Text.Span(still.Elapsed)} while {Text.Bytes(copy.Bytes)} travelled." : "")}{(old ? $" It uses the data that was there since {s.OldCopy!.At:HH:mm} UTC." : "")}{behind}{kept}";
                 c.Say(by, "moved", name, said);
                 return said;
             }

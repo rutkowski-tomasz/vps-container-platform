@@ -61,7 +61,7 @@ public sealed record DeployArgs(
     [property: Description("Return only when it is live or failed")] bool Wait = true);
 public sealed record RollbackArgs([property: Description("Service")] string Service, [property: Description("Release number to return to; default: the one before the current")] int? Release = null, bool Wait = true);
 public sealed record ScaleArgs([property: Description("Service")] string Service, [property: Description("Replicas, 1 to 20")] int Replicas);
-public sealed record MoveArgs([property: Description("Service")] string Service, [property: Description("Target node name")] string Node, [property: Description("Return when it runs there. Only matters for services that keep data")] bool Wait = true);
+public sealed record MoveArgs([property: Description("Service")] string Service, [property: Description("Target node name")] string Node, [property: Description("Return when it runs there. Only matters for services that keep data")] bool Wait = true, [property: Description("Go back to the data an earlier move left on that node, and leave behind what was written since. For when the new place turned out bad")] bool OldCopy = false);
 public sealed record DrainArgs([property: Description("Node name or id")] string Node, [property: Description("Also move databases, volumes and stacks. Each stands still while its files travel")] bool WithData = false);
 public sealed record DeleteServiceArgs([property: Description("Service")] string Service, [property: Description("Also delete its volumes. Cannot be undone")] bool DeleteData = false);
 public sealed record LogsArgs(

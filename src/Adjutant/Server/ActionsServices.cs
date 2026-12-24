@@ -56,7 +56,7 @@ public sealed partial class Actions
                 after = after with { Source = after.Source with { Reach = reach.Count == 0 ? null : reach } };
             }
             // Where it runs is not for this action to say, and may have changed meanwhile.
-            after = _c.Store.Services.Edit(before.Id, x => after with { Placement = x.Placement, Leaving = x.Leaving, Moving = x.Moving, Stopped = x.Stopped, ActiveDeployment = x.ActiveDeployment, Node = a.Node is null ? x.Node : after.Node })!;
+            after = _c.Store.Services.Edit(before.Id, x => after with { OldCopy = x.OldCopy, Placement = x.Placement, Leaving = x.Leaving, Moving = x.Moving, Stopped = x.Stopped, ActiveDeployment = x.ActiveDeployment, Node = a.Node is null ? x.Node : after.Node })!;
             var did = $"Changed {Changes(a)} of {after.Project}/{after.Name}.";
             if (!a.Apply || before.ActiveDeployment is null) return new Reply($"Saved {after.Project}/{after.Name}. It takes effect with the next deployment.", null, did);
             var rebuild = after.Build != before.Build || after.Source != before.Source && a.Image is null;
@@ -124,11 +124,13 @@ public sealed partial class Actions
             var n = _c.FindNode(a.Node);
             if (Fleet.Movable(s))
             {
+                if (a.OldCopy) throw new Refusal($"{s.Name} keeps no data, so there is no old copy of it.", 409);
                 Reschedule(_c.Store.Services.Edit(s.Id, x => x with { Node = n.Id })!, s);
                 return $"Moving {s.Project}/{s.Name} to {n.Name}.";
             }
-            _c.Mover.Check(s, n);
-            var work = _c.Background(ct => _c.Mover.Move(s.Id, x => x.Placement.Contains(n.Id) ? null : n, c.Actor, ct)); // a caller that hangs up does not leave it halfway
+            _c.Mover.Check(s, n, a.OldCopy);
+            if (a.OldCopy) c.MayLose($"put {s.Project}/{s.Name} back to its data from {s.OldCopy!.At:yyyy-MM-dd HH:mm} UTC and leave what was written since on {_c.Store.Nodes.Find(s.Placement[0])?.Name}");
+            var work = _c.Background(ct => _c.Mover.Move(s.Id, x => x.Placement.Contains(n.Id) ? null : n, c.Actor, ct, a.OldCopy)); // a caller that hangs up does not leave it halfway
             return new Reply(a.Wait ? await work.WaitAsync(c.Ct) : $"Moving {s.Project}/{s.Name} to {n.Name}. It works on until {n.Name} is ready, then stands still while its files travel.", null, "");
         });
 

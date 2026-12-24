@@ -164,6 +164,7 @@ function Settings(p: { s: S }) {
   const git = () => p.s.source.type === "git", app = () => p.s.kind === "app" || p.s.kind === "static";
   const hook = () => `${location.origin}/hooks/${p.s.id}`;
   const [full_, setFull] = createSignal<S>();
+  const old = () => p.s.placement.includes(p.s.oldCopy?.node ?? "") ? undefined : nodes().find((n) => n.id === p.s.oldCopy?.node);
   const map = (v: Record<string, any>) => { const { vol, mount, ...rest } = v; if (vol && mount) rest.volumes = { [vol]: mount }; if (rest.node === "any") rest.node = ""; return rest; };
   return <div class="page">
     <Form action="service.update" with={{ service: p.s.id, wait: false }} save="Save and release" map={map}>
@@ -179,6 +180,7 @@ function Settings(p: { s: S }) {
     </Form>
     <Show when={git()}><section class="sect"><h2>Release from a push</h2><p class="dim">Add this webhook to the repository. It works with GitHub, GitLab and Gitea.</p><Snippet text={hook()} /><Show when={full_()} fallback={<div class="row"><Btn do={async () => setFull(await get<S>("service.get", { service: p.s.id }))}>Show its secret</Btn></div>}><Snippet text={full_()!.webhookSecret || "Only people with full access can see the secret."} /></Show></section></Show>
     <Show when={nodes().length > 1 && p.s.kind !== "static"}><Form action="service.move" with={{ service: p.s.id, wait: false }} save="Move" look="plain"><h2>Move to another server</h2><Field label="Server" hint={keepsData(p.s) ? "Its data goes along. It works until the other server is ready, then stands still while the files travel" : "Visitors do not notice"}><select name="node"><For each={nodes().filter((n) => !p.s.placement.includes(n.id))}>{(n) => <option value={n.name}>{n.name}</option>}</For></select></Field></Form></Show>
+    <Show when={old()}>{(o) => <section class="sect"><h2>Go back to the old copy</h2><p class="dim">{o().name} still has the data from {ago(p.s.oldCopy!.at)}. What was written since stays on the server it runs on now, and is not used.</p><div class="row"><Btn sure={`Use the data from ${ago(p.s.oldCopy!.at)}?`} do={() => act("service.move", { service: p.s.id, node: o().name, oldCopy: true, wait: false })}>Go back to {o().name}</Btn></div></section>}</Show>
     <section class="sect"><h2>Delete</h2><div class="row"><Btn sure={`Delete ${p.s.name}?`} do={async () => { if (await act("service.delete", { service: p.s.id })) go("services"); }}>Delete the service, keep its data</Btn><Show when={p.s.volumes.length}><Btn sure="Delete the data for good?" do={async () => { if (await act("service.delete", { service: p.s.id, deleteData: true })) go("services"); }}>Delete it with its data</Btn></Show></div></section>
   </div>;
 }

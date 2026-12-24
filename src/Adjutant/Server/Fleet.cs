@@ -147,6 +147,7 @@ public sealed class Fleet(Store store, Vault vault, Hub hub, Planner planner, Sc
         }
         store.Nodes.Remove(nodeId);
         foreach (var s in store.Services.All.Where(s => s.Leaving.Any(l => l.Node == nodeId)).ToList()) store.Services.Edit(s.Id, x => x with { Leaving = [.. x.Leaving.Where(l => l.Node != nodeId)] });
+        foreach (var s in store.Services.All.Where(s => s.OldCopy?.Node == nodeId).ToList()) store.Services.Edit(s.Id, x => x with { OldCopy = null });
         foreach (var kind in new[] { "offline", "disk", "memory", "cpu" }) watch.Close(kind, nodeId);
         metrics.Forget(nodeId);
         planner.PushNow();
