@@ -1,0 +1,177 @@
+// A real fleet of three servers: joining, placement, traffic and databases across nodes, and what happens when parts of it fail.
+// Run through ./fleet.sh.
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import { app, call, edge, sh, until, upload } from "./lib";
+
+const T = 300_000;
+const ip = (n: number) => `172.31.7.1${n}`;
+const on = (n: number, cmd: string) => sh("docker", "exec", `vps${n}`, "sh", "-c", cmd);
+const via = (n: number, host: string, path = "/", init: RequestInit = {}) => fetch(`http://${ip(n)}${path}`, { redirect: "manual", ...init, headers: { ...(init.headers as any), host } });
+const nodes = async () => (await call("node.list")).data as any[];
+const node = async (name: string) => (await nodes()).find((n) => n.name === name);
+const service = async (s: string) => (await call("service.get", { service: s })).data;
+const drop = (s: string) => call("service.delete", { service: s, deleteData: true }).catch(() => {});
+const join = async (n: number) => {
+  const { command } = (await call("node.join", {})).data;
+  const r = on(n, command.replace("sudo sh", "sh"));
+  return { ...r, command };
+};
+
+/** Requests at a steady pace until stopped; tells how many failed and why. */
+const load = (n: number, host: string, every = 5) => {
+  const r = { ok: 0, bad: [] as string[], slowest: 0 }; let on_ = true;
+  const work = Promise.all(Array.from({ length: 4 }, async () => {
+    while (on_) {
+      const t = performance.now();
+      try { const q = await via(n, host, "/", { signal: AbortSignal.timeout(20_000) }); await q.text(); q.status === 200 ? r.ok++ : r.bad.push(String(q.status)); } catch (e: any) { r.bad.push(e.message); }
+      r.slowest = Math.max(r.slowest, performance.now() - t);
+      await Bun.sleep(every);
+    }
+  }));
+  return { r, stop: async () => { on_ = false; await work; return r; } };
+};
+
+beforeAll(async () => { for (const s of (await call("service.list")).data) await drop(`${s.project}/${s.name}`); }, T);
+
+test("servers join with the one-line command, and only with a valid invite and the right key", async () => {
+  if (!(await node("vps2"))) {
+    const { command, code, out, err } = await join(2);
+    if (code) throw new Error(out + err);
+    expect(command).toMatch(/--pinnedpubkey sha256\/\//);
+    // A used invite is worthless.
+    const again = on(3, command.replace("sudo sh", "sh"));
+    expect(again.code !== 0 || !on(3, "test -f /var/lib/adjutant/membership.json").code === false).toBe(true);
+    // Somebody else's key: curl refuses before anything runs.
+    const forged = (await call("node.join", {})).data.command.replace(/sha256\/\/[^ ]+/, "sha256//AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=");
+    expect(on(3, `${forged.split("|")[0]} ; echo "exit $?"`).out).toContain("exit 90");
+  }
+  if (!(await node("vps3"))) { const r = await join(3); if (r.code) throw new Error(r.out + r.err); }
+  await until("all three to be online", async () => (await nodes()).filter((n) => n.status === "online").length === 3);
+  expect((await nodes()).map((n) => [n.name, n.ip]).sort()).toEqual([1, 2, 3].map((n) => [`vps${n}`, ip(n)]));
+}, T);
+
+test("replicas spread over the servers and every server answers for them", async () => {
+  await call("service.create", { name: "web", project: "fleet", image: "traefik/whoami:latest", port: 80, replicas: 3, domain: "web.fleet.localhost" });
+  const s = await service("fleet/web");
+  expect(new Set(s.placement).size).toBe(3);
+  for (const n of [1, 2, 3]) {
+    const seen = new Set<string>();
+    await until(`all replicas through vps${n}`, async () => { const q = await via(n, "web.fleet.localhost"); seen.add((await q.text()).match(/IP: (172[^\s]+)|IP: ([^\s:]+)$/m)?.[0] ?? ""); return q.status === 200; });
+    expect((await via(n, "web.fleet.localhost")).status).toBe(200);
+  }
+}, T);
+
+test("a service on one server is reachable through all of them, client address intact", async () => {
+  await call("service.create", { name: "pinned", project: "fleet", image: "traefik/whoami:latest", port: 80, node: "vps3", domain: "pinned.fleet.localhost" });
+  expect(on(3, "docker ps --format '{{.Names}}' | grep -c pinned").out).toBe("1");
+  expect(on(1, "docker ps --format '{{.Names}}' | grep -c pinned").out).toBe("0");
+  for (const n of [1, 2, 3]) {
+    const q = await until(`vps${n} to route`, async () => { const r = await via(n, "pinned.fleet.localhost", "/x", { headers: { "x-forwarded-for": "6.6.6.6" } }); return r.status === 200 && r.text(); }, 10);
+    expect(q).toContain("GET /x");
+    expect(q).toContain("X-Forwarded-For: 172.31.7.1\n");
+    expect(q).not.toContain("6.6.6.6");
+  }
+}, T);
+
+test("a database on one server serves an app on another, and nobody else", async () => {
+  await call("database.create", { engine: "postgres", name: "db", project: "fleet", node: "vps2" });
+  await call("service.create", { name: "client", project: "fleet", image: "postgres:17-alpine", command: "sleep infinity", node: "vps3", domain: "none", env: { DATABASE_URL: "${{db.URL}}" } });
+  const q = await call("service.exec", { service: "fleet/client", command: `psql "$DATABASE_URL" -Atc "select 'across', version()"` });
+  expect(q.text).toContain("across|PostgreSQL 17");
+  // Bulk both ways through the tunnel.
+  const bulk = await call("service.exec", { service: "fleet/client", command: `psql "$DATABASE_URL" -c "create table if not exists b(v text)" && psql "$DATABASE_URL" -c "insert into b select repeat(md5(i::text), 32) from generate_series(1, 50000) i" && psql "$DATABASE_URL" -Atc "select v from b" | md5sum && psql "$DATABASE_URL" -Atc "select count(*) from b"`, timeoutSeconds: 120 });
+  expect(bulk.text).toContain("50000");
+  // From outside the fleet the database port must not answer.
+  const open = on(1, `for p in $(seq 20000 20010) 5432; do timeout 1 bash -c "echo > /dev/tcp/${ip(2)}/$p" 2>/dev/null && echo $p; done; true`).out;
+  expect(open).toBe("");
+}, T);
+
+test("an app built on one server runs on another", async () => {
+  await call("service.create", { name: "built", project: "fleet", upload: true, deploy: false, domain: "built.fleet.localhost", replicas: 2 });
+  await call("service.deploy", { service: "fleet/built", upload: await upload(app("built")) });
+  const where = new Set((await service("fleet/built")).placement);
+  expect(where.size).toBe(2);
+  for (const n of [1, 2, 3]) await until(`vps${n}`, async () => (await (await via(n, "built.fleet.localhost")).text()) === "built", 10);
+}, T);
+
+test("draining a server moves its services without a failed request", async () => {
+  await call("service.create", { name: "moving", project: "fleet", image: "traefik/whoami:latest", port: 80, domain: "moving.fleet.localhost" });
+  const id = (await service("fleet/moving")).placement[0];
+  const from = (await nodes()).find((n) => n.id === id);
+  // Not the control plane's own server: move it off there first if that is where it landed.
+  if (from.local) { await call("service.move", { service: "fleet/moving", node: "vps3" }); await until("the move", async () => on(3, "docker ps --format '{{.Names}}' | grep -c moving").out === "1"); await call("service.update", { service: "fleet/moving", node: "" }); }
+  const name = from.local ? "vps3" : from.name;
+  const l = [load(1, "moving.fleet.localhost"), load(2, "moving.fleet.localhost")];
+  await Bun.sleep(1000);
+  await call("node.drain", { node: name });
+  await until("it to run elsewhere", async () => { const s = await service("fleet/moving"); return s.state === "running" && !s.placement.includes((await node(name)).id); });
+  await until("the old copy to stop", async () => on(+name.slice(-1), "docker ps --format '{{.Names}}' | grep -c moving").out === "0");
+  await Bun.sleep(1000);
+  const r = await Promise.all(l.map((x) => x.stop()));
+  console.log(`      drained under load: ${r[0].ok + r[1].ok} requests, ${r[0].bad.length + r[1].bad.length} failed, slowest ${Math.max(r[0].slowest, r[1].slowest).toFixed(0)} ms`);
+  expect([...r[0].bad, ...r[1].bad]).toEqual([]);
+  expect((await node(name)).status).toBe("draining");
+  await call("node.update", { node: name, cordoned: false });
+  await until("it to take work again", async () => (await node(name)).status === "online");
+}, T);
+
+test("agents keep serving while the control plane is away, and come back to it by themselves", async () => {
+  expect(on(1, "systemctl stop adjutant adjutant-http.socket adjutant-https.socket adjutant-panel.socket").code).toBe(0);
+  const r = { local: 0, across: 0, bad: [] as string[] };
+  for (let i = 0; i < 40; i++) {
+    for (const [n, kind] of [[2, "across"], [3, "local"]] as const) try { (await via(n, "pinned.fleet.localhost")).status === 200 ? r[kind]++ : r.bad.push(kind); } catch (e: any) { r.bad.push(e.message); }
+    await Bun.sleep(50);
+  }
+  // A container that dies meanwhile is brought back without orders from above.
+  const id = on(3, "docker ps -q --filter name=pinned").out;
+  on(3, `docker exec ${id} kill 1; docker kill -s KILL ${id}`);
+  expect(r.bad).toEqual([]);
+  const t0 = performance.now();
+  expect(on(1, "systemctl start adjutant-http.socket adjutant-https.socket adjutant-panel.socket adjutant").code).toBe(0);
+  await until("everybody to be back", async () => { const l = await nodes(); return l.length === 3 && l.every((n) => n.status === "online" && Date.now() - new Date(n.lastSeen).getTime() < 20_000); }, 60);
+  console.log(`      everybody reconnected ${((performance.now() - t0) / 1000).toFixed(1)} s after the control plane started`);
+  await until("the killed container", async () => (await via(1, "pinned.fleet.localhost")).status === 200);
+}, T);
+
+test("upgrading an agent drops no request", async () => {
+  const pid = on(2, "systemctl show -p MainPID --value adjutant").out;
+  const l = load(2, "pinned.fleet.localhost");
+  await Bun.sleep(500);
+  await call("node.upgrade", { node: "vps2" });
+  await until("the new process", async () => { const now = on(2, "systemctl show -p MainPID --value adjutant").out; return now !== pid && now !== "0"; });
+  await until("it to report in", async () => { const n = await node("vps2"); return n.status === "online" && (await call("node.list")).data.length === 3; });
+  await Bun.sleep(3000);
+  const r = await l.stop();
+  console.log(`      upgraded under load: ${r.ok} requests, ${r.bad.length} failed, slowest ${r.slowest.toFixed(0)} ms`);
+  expect(r.bad).toEqual([]);
+  expect(on(2, "ls /usr/local/bin/adj.old").code).toBe(0);
+}, T);
+
+test("a lost server: its services come up elsewhere, and it is welcome back", async () => {
+  await call("service.move", { service: "fleet/moving", node: "vps3" });
+  await until("it to run on vps3", async () => on(3, "docker ps --format '{{.Names}}' | grep -c moving").out === "1");
+  await call("service.update", { service: "fleet/moving", node: "" });
+  await until("vps1 to route there", async () => (await via(1, "moving.fleet.localhost")).status === 200);
+  const t0 = performance.now();
+  expect(sh("docker", "network", "disconnect", "-f", "adj-fleet", "vps3").code).toBe(0);
+  // Replicated services lose nothing but the odd slow request while the edge learns.
+  let bad = 0; for (let i = 0; i < 30; i++) { const q = await via(1, "web.fleet.localhost", "/", { signal: AbortSignal.timeout(15_000) }).catch(() => null); if (q?.status !== 200) bad++; }
+  expect(bad).toBe(0);
+  const at = () => ((performance.now() - t0) / 1000).toFixed(0);
+  await until("the alarm", async () => (await call("incident.list")).data.some((i: any) => i.kind === "offline" && /vps3/.test(i.title)), 130);
+  console.log(`      reported offline after ${at()} s`);
+  await until("the service to be back", async () => { const s = await service("fleet/moving"); return !s.placement.includes((await node("vps3")).id) && (await via(1, "moving.fleet.localhost", "/", { signal: AbortSignal.timeout(5000) })).status === 200; }, 180);
+  console.log(`      serving elsewhere after ${at()} s`);
+  expect(sh("docker", "network", "connect", "--ip", ip(3), "adj-fleet", "vps3").code).toBe(0);
+  await until("it to return", async () => (await node("vps3")).status === "online", 90);
+  await until("its stale copy to go", async () => on(3, "docker ps --format '{{.Names}}' | grep -c moving").out === "0");
+  expect((await call("incident.list")).data.some((i: any) => i.kind === "offline")).toBe(false);
+  await until("the pinned service", async () => (await via(1, "pinned.fleet.localhost")).status === 200);
+}, T);
+
+test("a server that reboots brings its services back alone", async () => {
+  expect(sh("docker", "restart", "vps2").code).toBe(0);
+  await until("the agent", async () => { const n = await node("vps2"); return n.status === "online" && on(2, "systemctl is-active adjutant").out === "active"; }, 90);
+  await until("the database", async () => (await call("service.exec", { service: "fleet/client", command: `psql "$DATABASE_URL" -Atc "select count(*) from b"` })).text.includes("50000"), 60);
+  await until("its edge", async () => (await via(2, "web.fleet.localhost")).status === 200);
+}, T);

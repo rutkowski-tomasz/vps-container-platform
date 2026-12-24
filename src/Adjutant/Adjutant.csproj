@@ -43,6 +43,10 @@
     <NativeLibrary Include="../../native/$(RuntimeIdentifier)/libe_sqlite3.a" />
   </ItemGroup>
 
+  <Target Name="DropLinkedSqlite" AfterTargets="Publish" Condition="Exists('../../native/$(RuntimeIdentifier)/libe_sqlite3.a')">
+    <Delete Files="$(PublishDir)libe_sqlite3.so" />
+  </Target>
+
   <ItemGroup>
     <InternalsVisibleTo Include="Adjutant.Tests" />
   </ItemGroup>

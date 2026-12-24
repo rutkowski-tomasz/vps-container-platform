@@ -7,11 +7,14 @@ export const EDGE = process.env.ADJ_EDGE ?? "http://127.0.0.1:8080";
 export const DATA = process.env.ADJ_DATA ?? "/var/lib/adjutant";
 export const root = process.env.ADJ_TOKEN ?? readFileSync(join(DATA, "local-token"), "utf8").trim();
 
+// The panel signs its own certificate; tests against one name the file it must match.
+const tls = process.env.ADJ_CA ? { tls: { ca: readFileSync(process.env.ADJ_CA, "utf8"), checkServerIdentity: () => undefined } } : {};
+
 export class Failed extends Error { constructor(public status: number, message: string) { super(message); } }
 export type Result = { text: string; data: any; status: number };
 
 export async function call(action: string, args: object = {}, opts: { token?: string; query?: string } = {}): Promise<Result> {
-  const r = await fetch(`${URL_}/api/${action}${opts.query ? "?" + opts.query : ""}`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${opts.token ?? root}` }, body: JSON.stringify(args) });
+  const r = await fetch(`${URL_}/api/${action}${opts.query ? "?" + opts.query : ""}`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${opts.token ?? root}` }, body: JSON.stringify(args), ...tls } as any);
   const j = (await r.json()) as any;
   if (!r.ok) throw new Failed(r.status, j.error);
   return { ...j, status: r.status };
@@ -34,7 +37,7 @@ export async function upload(files: Record<string, string>): Promise<string> {
   const dir = `${process.env.TMPDIR ?? "/tmp"}/adj-e2e-${crypto.randomUUID()}`;
   for (const [p, c] of Object.entries(files)) await Bun.write(join(dir, p), c);
   const tar = Bun.spawnSync(["tar", "-czf", "-", "-C", dir, "."]);
-  const r = await fetch(`${URL_}/api/upload`, { method: "PUT", headers: { authorization: `Bearer ${root}` }, body: tar.stdout });
+  const r = await fetch(`${URL_}/api/upload`, { method: "PUT", headers: { authorization: `Bearer ${root}` }, body: tar.stdout, ...tls } as any);
   Bun.spawnSync(["rm", "-rf", dir]);
   return ((await r.json()) as any).upload;
 }

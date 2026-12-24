@@ -4,10 +4,25 @@ namespace Adjutant.Server;
 public sealed class Fleet(Store store, Vault vault, Hub hub, Planner planner, Scheduler scheduler, Metrics metrics, Watch watch, Func<string> panelUrl, string? pin)
 {
     private readonly Dictionary<string, (string Name, DateTimeOffset Expires, string? NodeId)> _joins = [];
-    private readonly Lock _gate = new();
+    private readonly Lock _gate = new(), _heal = new();
     private DateTimeOffset _underloadedSince = DateTimeOffset.MaxValue, _lastScale = DateTimeOffset.MinValue;
 
     public event Action<string, string>? Said; // verb, sentence
+
+    private static readonly TimeSpan OfflineAfter = TimeSpan.FromSeconds(60), MoveAfter = TimeSpan.FromSeconds(90);
+
+    /// <summary>A lost link is looked at when it matters rather than at the next full minute. The clock tick covers restarts.</summary>
+    public void Lost(string node, CancellationToken ct) => _ = Task.Run(async () =>
+    {
+        foreach (var wait in new[] { OfflineAfter, MoveAfter })
+        {
+            if (store.Nodes.Find(node) is not { } n) return;
+            var due = Heard(n) + wait - DateTimeOffset.UtcNow;
+            if (due > TimeSpan.Zero) await Task.Delay(due + TimeSpan.FromMilliseconds(100), ct);
+            if (hub.IsConnected(node)) return;
+            Heal(DateTimeOffset.UtcNow);
+        }
+    }, ct);
 
     public ICloud Cloud(string name)
     {
@@ -140,23 +155,38 @@ public sealed class Fleet(Store store, Vault vault, Hub hub, Planner planner, Sc
     public async Task Tick(CancellationToken ct)
     {
         var now = DateTimeOffset.UtcNow;
-        foreach (var n in store.Nodes.All.Where(n => n.Status is NodeStatus.Online or NodeStatus.Draining && !hub.IsConnected(n.Id) && now - (n.LastSeen ?? n.CreatedAt) > TimeSpan.FromSeconds(60)).ToList())
+        Heal(now);
+        foreach (var n in store.Nodes.All.Where(n => n.Status == NodeStatus.Provisioning && now - n.CreatedAt > TimeSpan.FromMinutes(15)).ToList())
+            watch.Open("offline", n.Id, Severity.Warning, $"{n.Name} never joined", "The server was ordered 15 minutes ago but has not connected. Check the provider console, or remove the node.", null);
+        await Autoscale(now, ct);
+    }
+
+    private readonly DateTimeOffset _started = DateTimeOffset.UtcNow;
+
+    /// <summary>Silence while the control plane itself was down does not count.</summary>
+    private DateTimeOffset Heard(FleetNode n) => (n.LastSeen ?? n.CreatedAt) is var seen && seen > _started ? seen : _started;
+
+    private void Heal(DateTimeOffset now)
+    {
+        lock (_heal)
+        foreach (var n in store.Nodes.All.Where(n => n.Status is NodeStatus.Online or NodeStatus.Draining && !hub.IsConnected(n.Id) && now - Heard(n) > OfflineAfter).ToList())
         {
             store.Nodes.Edit(n.Id, x => x with { Status = NodeStatus.Offline });
             watch.Open("offline", n.Id, Severity.Critical, $"{n.Name} is offline", $"Last heard from {Text.Ago(n.LastSeen ?? n.CreatedAt)}. Its containers may still be running; the control plane cannot see them.", null);
         }
-        // Three minutes of silence: bring stateless services up elsewhere. Data-bound ones wait for their node.
-        foreach (var n in store.Nodes.All.Where(n => n.Status == NodeStatus.Offline && now - (n.LastSeen ?? now) > TimeSpan.FromMinutes(3)).ToList())
+        // Bring stateless services up elsewhere. Data-bound ones wait for their node. When every other server falls silent
+        // at once, the fault is more likely on this side of the network, and moving everything here would make it worse.
+        var others = store.Nodes.All.Where(n => !n.Local && n.Status is not (NodeStatus.Provisioning or NodeStatus.Deleting)).ToList();
+        var patience = others.Count > 1 && others.All(n => !hub.IsConnected(n.Id)) ? TimeSpan.FromMinutes(10) : MoveAfter;
+        lock (_heal)
+        foreach (var n in store.Nodes.All.Where(n => n.Status == NodeStatus.Offline && !hub.IsConnected(n.Id) && now - Heard(n) > patience).ToList())
         {
             var movable = store.Services.All.Where(s => s.Placement.Contains(n.Id) && Movable(s) && s.Node is null).ToList();
             if (movable.Count == 0 || !store.Nodes.All.Any(o => o.Id != n.Id && Scheduler.Usable(o))) continue;
             foreach (var s in movable) MoveOff(s, new HashSet<string> { n.Id });
             planner.Push();
-            Said?.Invoke("healed", $"{n.Name} has been silent for three minutes, so I moved {Text.Plural(movable.Count, "service")} to other nodes.");
+            Said?.Invoke("healed", $"{n.Name} has been silent for {Text.Span(now - (n.LastSeen ?? now))}, so I moved {Text.Plural(movable.Count, "service")} to other nodes.");
         }
-        foreach (var n in store.Nodes.All.Where(n => n.Status == NodeStatus.Provisioning && now - n.CreatedAt > TimeSpan.FromMinutes(15)).ToList())
-            watch.Open("offline", n.Id, Severity.Warning, $"{n.Name} never joined", "The server was ordered 15 minutes ago but has not connected. Check the provider console, or remove the node.", null);
-        await Autoscale(now, ct);
     }
 
     public async Task GrowFor(Service s)
