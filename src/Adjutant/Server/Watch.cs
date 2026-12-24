@@ -106,15 +106,15 @@ public sealed class Notifier(Store store, Vault vault)
 
     public void Incident(Incident i, bool resolved)
     {
-        foreach (var c in store.Settings.Channels.Where(c => i.Severity >= c.MinSeverity)) _ = Send(c, resolved ? $"Resolved: {i.Title}" : i.Title, resolved ? "" : i.Detail, i.Severity, resolved);
+        foreach (var c in store.Settings.Channels.Where(c => i.Severity >= c.MinSeverity)) _ = Send(c, resolved ? $"Resolved: {i.Title}" : i.Title, resolved ? "" : i.Detail, i.Severity, resolved, resolved ? null : Assist.Telegram.For(i, store.Services.Find(i.Subject) is not null));
     }
 
     public void Deployment(Deployment d, string name)
     {
-        foreach (var c in store.Settings.Channels.Where(c => c.Deployments)) _ = Send(c, d.Status == DeployStatus.Live ? $"{name} release {d.Number} is live" : $"{name} release {d.Number} failed", d.CommitMessage ?? d.Error ?? d.Reason, d.Status == DeployStatus.Live ? Severity.Info : Severity.Warning, d.Status == DeployStatus.Live);
+        foreach (var c in store.Settings.Channels.Where(c => c.Deployments || c.Listen && d.By.TokenId == Assist.Telegram.Via)) _ = Send(c, d.Status == DeployStatus.Live ? $"{name} release {d.Number} is live" : $"{name} release {d.Number} failed", d.CommitMessage ?? d.Error ?? d.Reason, d.Status == DeployStatus.Live ? Severity.Info : Severity.Warning, d.Status == DeployStatus.Live);
     }
 
-    public async Task<string?> Send(NotifyChannel c, string title, string body, Severity severity, bool good)
+    public async Task<string?> Send(NotifyChannel c, string title, string body, Severity severity, bool good, JsonArray? buttons = null)
     {
         try
         {
@@ -128,7 +128,8 @@ public sealed class Notifier(Store store, Vault vault)
                 case "telegram":
                     var p = target.Split('/', 2); // token/chat
                     payload = new() { ["chat_id"] = p[^1], ["text"] = $"{title}\n{body}" };
-                    req = new(HttpMethod.Post, $"https://api.telegram.org/bot{p[0]}/sendMessage");
+                    if (c.Listen && buttons is not null) payload["reply_markup"] = new JsonObject { ["inline_keyboard"] = buttons };
+                    req = new(HttpMethod.Post, $"{Assist.Telegram.Api}/bot{p[0]}/sendMessage");
                     break;
                 case "ntfy":
                     req = new(HttpMethod.Post, target) { Content = new StringContent(body.Length > 0 ? body : title) };

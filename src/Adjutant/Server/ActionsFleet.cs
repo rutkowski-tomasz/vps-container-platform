@@ -178,13 +178,19 @@ public sealed partial class Actions
         Add("channel.add", Risk.Destructive, "Send alerts to Discord, Slack, Telegram, ntfy or a webhook. Sends a test message", A.ChannelArgs, async (c, a) =>
         {
             if (a.Type is not ("discord" or "slack" or "telegram" or "ntfy" or "webhook")) throw new Refusal("The type is discord, slack, telegram, ntfy or webhook.");
+            if (a.Type == "telegram" && Assist.Telegram.IsBotToken(a.Target.Trim()))
+            {
+                // Whoever holds that phone commands the fleet, so an agent cannot hand this out, whatever its token may do.
+                if (c.Actor.Kind != ActorKind.Human) throw new Refusal("Only a signed-in person can connect a chat that gives orders. Use 'token/chatId' for alerts.", 403);
+                return await _c.Telegram.Pair(a.Target.Trim(), new NotifyChannel { Id = Ids.New("chn"), Type = a.Type, Target = "", MinSeverity = a.MinSeverity, Deployments = a.Deployments }, c.Actor.Name, c.Ct);
+            }
             var ch = new NotifyChannel { Id = Ids.New("chn"), Type = a.Type, Target = _c.Vault.Seal(a.Target), MinSeverity = a.MinSeverity, Deployments = a.Deployments };
             if (await _c.Notifier.Send(ch, "Adjutant is connected", "Alerts will arrive here.", Severity.Info, true) is { } err) throw new Refusal($"The test message failed: {err}", 502);
             var s = _c.Store.Settings;
             _c.Store.Save(s with { Channels = [.. s.Channels, ch] });
             return $"Alerts from {Text.Enum(a.MinSeverity)} up go to {a.Type}. A test message is on its way.";
         }, fleet: true);
-        Add("channel.remove", Risk.Destructive, "Stop sending alerts to a channel", A.IdArgs, (c, a) => { var s = _c.Store.Settings; _c.Store.Save(s with { Channels = [.. s.Channels.Where(x => x.Id != a.Id)] }); return "Removed an alert channel."; }, fleet: true);
+        Add("channel.remove", Risk.Destructive, "Stop sending alerts to a channel", A.IdArgs, (c, a) => { var s = _c.Store.Settings; _c.Store.Save(s with { Channels = [.. s.Channels.Where(x => x.Id != a.Id)] }); _c.Store.DropValue("telegram:" + a.Id); _c.Telegram.Sync(); return "Removed an alert channel."; }, fleet: true);
 
         Add("token.create", Risk.Destructive, "Create an access token for an agent, a CLI or CI. Shown once", A.TokenArgs, (c, a) =>
         {

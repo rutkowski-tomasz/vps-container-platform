@@ -90,6 +90,9 @@ what a person can, within its limits.
 - **A compose file can ask for the whole server**: privileged mode, the Docker socket, host folders, another project's
   volumes. `Server/Reach.cs` names every such wish, and only a person, or a token trusted with the entire fleet, can grant
   it. 300 of the 340 catalogue apps ask for nothing of the kind.
+- **A Telegram chat can give orders** once a signed-in person has paired it with a code shown on their screen. It obeys one
+  account in one private chat, buttons work once and for thirty minutes, an order that waited more than five minutes is not
+  carried out, and answers that are secrets are not sent. Only a person can connect one, never an agent.
 - **Wrong arguments are refused.** An unknown name is an error and never ignored, so an agent cannot report a change that
   did not happen.
 - **Everything is recorded** with who did it. Credentials never enter that record.
@@ -134,7 +137,8 @@ database from its latest backup. Services whose only copy of data was on the los
 - Apps are kept apart by one network per project, fewer capabilities than Docker's default, and memory and process limits. That is container
   isolation, not virtual machines: do not host strangers' code.
 - Backups in object storage are compressed, not encrypted. Secrets inside the state are. Use a private bucket.
-- Visitor limits and logs see the address that connects. Behind a CDN that is the CDN's.
+- Visitor limits and logs see the address that connects, or the visitor's own behind Cloudflare. Behind any other CDN it is
+  the CDN's.
 
 ## Finding your way around
 

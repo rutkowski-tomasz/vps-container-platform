@@ -71,6 +71,7 @@ public sealed class EdgeProxy(Runtimes runtimes, Reconciler reconciler, Gate gat
     /// <summary>Handles the request, or returns false when it is meant for the control plane.</summary>
     public async Task<bool> Handle(HttpContext ctx)
     {
+        Cloudflare.Unmask(ctx);
         var req = ctx.Request;
         var path = req.Path.Value ?? "/";
         var host = req.Host.Host;
