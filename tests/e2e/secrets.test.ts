@@ -114,6 +114,6 @@ test("what is reserved on a node follows its services on the live socket", async
 test("a proposal is a question, and its button a short label", async () => {
   await call("database.create", { engine: "redis", name: "db", project: "hush" }).catch(() => {});
   const a = (await call("ask", { text: "delete hush/db" })).data;
-  expect(a.speech).toBe("Shall I delete db? Its volumes are kept.");
+  expect(a.speech).toBe("Shall I delete db? What it has stored is kept.");
   expect(a.proposal).toMatchObject({ action: "service.delete", summary: "Delete db" });
 }, T);

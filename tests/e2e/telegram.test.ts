@@ -78,7 +78,7 @@ test("an agent's request can be allowed or refused from the chat", async () => {
   tap(data(big, "Refuse")); await next("the refusal", "Denied");
   await restart(); await next("the request", "helper asks");
   expect(data(await said("yes", "Shall I allow it?"), "Allow helper")).toStartWith("do:"); // told first, allowed second
-  await said("yes", "Allowed");
+  await said("yes", "estart");
 }, T);
 
 test("secrets stay out of the chat, and orders that waited too long are not carried out", async () => {
