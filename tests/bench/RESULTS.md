@@ -101,3 +101,25 @@ that only runs the agent and the edge used 40 MB RSS, 17 MB private.
 What brought it down from 53 MB at rest and 151 MB private memory under load: no file watcher over the whole disk (the
 ASP.NET default), a first-generation budget of 4 MB instead of one derived from the host's cache, and one full collection
 once it is quiet after a busy spell.
+
+## Next to Dokploy and Coolify, at rest
+
+`ADJ_BIN=…/adj tests/bench/others.sh up && tests/bench/others.sh measure 300`
+
+Three fresh installations at the same time, each alone on its own throwaway server (Debian 12 with systemd and Docker 29 in
+a container on the machine above), nothing deployed, no owner registered. Dokploy v0.31.13 (with its PostgreSQL and
+Traefik) and Coolify 4.7.13 (with its PostgreSQL and Redis; it only starts its proxy later, so that is missing here) were
+installed with the steps of their own installers. Two runs of five minutes, the first right after the installation and the
+second a quarter of an hour later:
+
+| | processes | memory (PSS) | of that private | CPU, share of one core | Docker engine meanwhile |
+|---|---|---|---|---|---|
+| **adj** | 1 | 34 MB, 34 MB | 17 MB, 17 MB | 0.023 %, 0.027 % | 0.08 %, 0.07 % |
+| Dokploy | 12 | 338 MB, 340 MB | 216 MB, 218 MB | 0.29 %, 0.23 % | 0.62 %, 0.59 % |
+| Coolify | 34 | 497 MB, 498 MB | 476 MB, 477 MB | 6.1 %, 6.0 % | 0.44 %, 0.42 % |
+
+PSS counts shared pages once over all processes. CPU includes health checks and jobs that come and go. What to know about
+the fairness of it: this machine's kernel has no IPv6 and no IPVS, so Coolify's nginx had its IPv6 listeners removed and
+Dokploy's services use `--endpoint-mode dnsrr`, the switch its installer has for such kernels. Coolify also tried in vain to
+reach its own server over SSH every minute, because a fresh installation without the installer's SSH key cannot; how much of
+its CPU time that is was not measured.
