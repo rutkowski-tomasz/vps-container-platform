@@ -9,8 +9,8 @@ const ctl = async (cmd: string) => { const p = Bun.spawn([process.env.ADJ_RESTAR
 const drop = (s: string) => call("service.delete", { service: "rst/" + s, deleteData: true }).catch(() => {});
 const ids = (id: string) => sh("docker", "ps", "-q", "--no-trunc", "--filter", `label=adj.svc=${id}`).out.split("\n").filter(Boolean).sort();
 
-beforeAll(async () => { await Promise.all(["web", "nap", "slow", "db"].map(drop)); }, T);
-afterAll(async () => { await Promise.all(["web", "nap", "slow", "db"].map(drop)); }, T);
+beforeAll(async () => { await Promise.all(["web", "nap", "slow", "db", "files"].map(drop)); }, T);
+afterAll(async () => { await Promise.all(["web", "nap", "slow", "db", "files"].map(drop)); }, T);
 
 test("apps keep running, state is kept, and nothing is recreated", async () => {
   await call("service.create", { name: "web", project: "rst", image: "traefik/whoami", port: 80, replicas: 2, domain: "web.rst.localhost", publishPorts: { "18080": 80 }, env: { API_TOKEN: "s3cret" } }).catch(async e => {
@@ -41,6 +41,31 @@ test("apps keep running, state is kept, and nothing is recreated", async () => {
   expect({ web: ids(web.id), db: ids(db.id) }).toEqual(before);
   expect((await call("service.get", { service: "rst/web" })).data.activeDeployment).toBe(web.activeDeployment);
   expect(JSON.stringify((await call("service.get", { service: "rst/web" })).data.env)).toContain("API_TOKEN");
+}, T);
+
+test("stopping in the middle of a copy lets go of everything first; a restore is brought to its end", async () => {
+  const paused = () => sh("docker", "ps", "-q", "--filter", "status=paused").out, tools = () => sh("docker", "ps", "-aq", "--filter", "label=adj.tool").out;
+  await call("service.create", { name: "files", project: "rst", image: "busybox", command: "sleep 100000", volumes: { files: "/files" } });
+  const run = async (command: string) => (await call("service.exec", { service: "rst/files", command })).data.output.trim();
+  const id = (await call("service.get", { service: "rst/files" })).data.id;
+  await until("it", async () => (await run("mkdir -p /files/many && cd /files/many && seq 100000 | split -l 1 -a 5 - n && ls | wc -l")) === "100000", 60);
+  const good = (await call("backup.run", { service: "rst/files" })).data;
+
+  const backup = call("backup.run", { service: "rst/files" }).catch(() => {});
+  await until("it to stand still", async () => paused() !== "", 30);
+  await ctl("stop");
+  expect({ paused: paused(), tools: tools() }).toEqual({ paused: "", tools: "" }); // before anybody comes back to clean up
+  expect(ids(id).length).toBe(1);
+  await ctl("start"); await backup;
+
+  await until("it", async () => (await run("rm -r /files/many; echo up")) === "up", 40);
+  const restore = call("backup.restore", { service: "rst/files", backup: good.id }).catch(() => {});
+  await until("the restore", async () => sh("docker", "ps", "-q", "--filter", "label=adj.tool=rw").out !== "", 60);
+  await ctl("kill"); await restore;
+  expect(ids(id)).toEqual([]);
+  await ctl("start");
+  await until("it", async () => (await run("ls /files/many | wc -l")) === "100000", 60);
+  expect(tools()).toBe("");
 }, T);
 
 test("what an interrupted backup left frozen continues", async () => {

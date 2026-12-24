@@ -330,11 +330,16 @@ public sealed class NodeHost : IAsyncDisposable
         if (await Reconciler.Cycle(t.ServiceId!, ct)) return new TaskDone(t.TaskId, true, "Restarted without interruption.", 0);
         foreach (var c in await Docker.List($"adj.svc={t.ServiceId}", ct))
         {
-            // One replica at a time, so a restart of a replicated service is not an outage.
+            if (c.State == "exited" && c.Labels.GetValueOrDefault("adj.oneshot") == "1") continue; // it has done its work
+            // One replica at a time, so a restart of a replicated service is not an outage. And never while its files are being replaced.
             var rt = Runtimes.For(t.ServiceId!);
-            rt.Endpoints = [.. rt.Endpoints.Where(e => e.ContainerId != c.Id)];
-            await Docker.Stop(c.Id, 30, ct);
-            await Docker.Start(c.Id, ct);
+            await Reconciler.Alone(t.ServiceId!, async () =>
+            {
+                rt.Endpoints = [.. rt.Endpoints.Where(e => e.ContainerId != c.Id)];
+                await Docker.Stop(c.Id, 30, ct);
+                await Docker.Start(c.Id, ct);
+                return true;
+            }, ct);
             Reconciler.Kick(t.ServiceId!);
             for (var i = 0; i < 100 && rt.Endpoints.All(e => e.ContainerId != c.Id); i++) await Task.Delay(100, ct);
         }
@@ -379,7 +384,7 @@ public sealed class NodeHost : IAsyncDisposable
             if (t.Engine is not null && Engine.All.TryGetValue(t.Engine, out var engine))
             {
                 var id = await ContainerFor(t.ServiceId!, null, ct);
-                await using var f = File.Create(file);
+                await using var f = new Archive.Careful(File.Create(file), Spare); // nobody knows beforehand how much a dump writes
                 int code; string err;
                 await using (var gz = new GZipStream(f, CompressionLevel.Fastest)) (code, err) = await Docker.Exec(id, ["/bin/sh", "-c", engine.Dump], sink: gz, ct: ct);
                 if (code != 0) return new TaskDone(t.TaskId, false, $"Dump failed with code {code}: {Text.Clip(err.Trim(), 500)}", code);
@@ -390,8 +395,7 @@ public sealed class NodeHost : IAsyncDisposable
                 if (data.Count == 0) return new TaskDone(t.TaskId, false, "It has not stored anything on this server yet.", 1);
                 if (!await Docker.HasImage(Tools, ct)) await Docker.Pull(Tools, null, null, ct); // now, not while the service stands still
                 var need = await SizeOf(t.ServiceId!, data, ct);
-                var disk = new DriveInfo(_dataDir);
-                var spare = disk.AvailableFreeSpace - disk.TotalSize / 20; // a full disk would hurt everything on this server
+                var spare = Spare();
                 if (need * 2 > spare) return new TaskDone(t.TaskId, false, $"Not enough room on this server: the copy needs up to {Text.Bytes(need * 2)} and {Text.Bytes(Math.Max(0, spare))} can be used. Keep fewer backups, or send them to object storage.", 1);
                 // Compressing is the slow part, so do it afterwards, when the service is running again.
                 var raw = need * 3 < spare ? file + ".tar" : null;
@@ -400,7 +404,7 @@ public sealed class NodeHost : IAsyncDisposable
                     var r = await Reconciler.Still(t.ServiceId!, false, async () =>
                     {
                         var clock = Stopwatch.StartNew();
-                        var done = await Toolbox(t.ServiceId!, data, "ro", ["-v", $"{Path.GetDirectoryName(file)}:/out"], ["tar", raw is null ? "-czf" : "-cf", $"/out/{Path.GetFileName(raw ?? file)}", "-C", "/data", "."], ct);
+                        var done = await Toolbox(t.ServiceId!, data, "ro", [$"{Path.GetDirectoryName(file)}:/out"], ["tar", raw is null ? "-czf" : "-cf", $"/out/{Path.GetFileName(raw ?? file)}", "-C", "/data", "."], ct);
                         still = clock.Elapsed.TotalSeconds;
                         return done;
                     }, ct);
@@ -408,7 +412,7 @@ public sealed class NodeHost : IAsyncDisposable
                     if (raw is not null)
                     {
                         await using var from = File.OpenRead(raw);
-                        await using var to = File.Create(file);
+                        await using var to = new Archive.Careful(File.Create(file), Spare);
                         await using var gz = new GZipStream(to, CompressionLevel.Fastest);
                         await from.CopyToAsync(gz, 1 << 17, ct);
                     }
@@ -424,11 +428,47 @@ public sealed class NodeHost : IAsyncDisposable
 
     private const string Tools = "alpine:3.22";
 
-    /// <summary>Runs a command in a throwaway container that sees the data below /data, so root-owned files and any volume driver work.</summary>
-    private static Task<Proc.Result> Toolbox(string serviceId, List<(string Name, string Source)> data, string mode, string[] options, string[] command, CancellationToken ct) =>
-        Proc.Run("docker", ["run", "--rm", "--network", "none", "--label", $"{Reconciler.ToolLabel}={mode}", "--label", $"{Reconciler.ToolForLabel}={serviceId}", .. data.SelectMany(d => new[] { "-v", $"{d.Source}:/data/{d.Name}:{mode}" }), .. options, Tools, .. command], TimeSpan.FromHours(1), ct: ct);
+    private static async Task<long> Unpacked(string gz, CancellationToken ct)
+    {
+        await using var from = new GZipStream(File.OpenRead(gz), CompressionMode.Decompress);
+        var buffer = new byte[1 << 16]; long all = 0;
+        while (await from.ReadAsync(buffer, ct) is > 0 and var n) all += n;
+        return all;
+    }
 
-    private static async Task<long> SizeOf(string serviceId, List<(string Name, string Source)> data, CancellationToken ct)
+    /// <summary>What may still be written before the disk is so full that it would hurt everything on this server.</summary>
+    private long Spare() { var disk = new DriveInfo(_dataDir); return disk.AvailableFreeSpace - disk.TotalSize / 20; }
+
+    /// <summary>
+    /// Runs a command in a throwaway container that sees the data below /data, so root-owned files and any volume driver work.
+    /// Whatever happens, the container is gone when this returns: the service must not start while it still writes.
+    /// </summary>
+    private async Task<Proc.Result> Toolbox(string serviceId, List<(string Name, string Source)> data, string mode, string[] mounts, string[] command, CancellationToken ct)
+    {
+        var name = Ids.New("adj-tool").Replace('_', '-');
+        try
+        {
+            await Docker.Create(name, new DkCreate
+            {
+                Image = Tools, Cmd = command, Labels = new() { [Reconciler.ToolLabel] = mode, [Reconciler.ToolForLabel] = serviceId },
+                HostConfig = new DkHostConfig { Binds = [.. data.Select(d => $"{d.Source}:/data/{d.Name}:{mode}"), .. mounts], NetworkMode = "none" },
+            }, ct);
+            await Docker.Start(name, ct);
+            for (var wait = 20; ; wait = Math.Min(100, wait * 2))
+            {
+                var state = (await Docker.Inspect(name, ct)).State;
+                if (!state.Running && state.Status != "created") { var said = await Docker.TailLogs(name, 200, ct); return new Proc.Result(state.ExitCode, said, said); }
+                await Task.Delay(wait, ct);
+            }
+        }
+        finally
+        {
+            using var late = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            await Docker.Remove(name, late.Token);
+        }
+    }
+
+    private async Task<long> SizeOf(string serviceId, List<(string Name, string Source)> data, CancellationToken ct)
     {
         var r = await Toolbox(serviceId, data, "ro", [], ["sh", "-c", "find /data -type f -exec stat -c %s {} + 2>/dev/null | awk '{ n += $1 + 1024 } END { printf \"%.0f\", n }'"], ct);
         return long.TryParse(r.Out.Trim(), out var n) ? n : 0;
@@ -451,10 +491,21 @@ public sealed class NodeHost : IAsyncDisposable
             }
             var data = await Reconciler.DataOf(t.ServiceId!, t.Volumes, ct);
             if (data.Count == 0) return new TaskDone(t.TaskId, false, "There is nowhere to put the data yet. Deploy the service first.", 1);
+            // Look at everything before touching anything: half a restore is worse than none.
+            IReadOnlyList<string> roots; long bytes;
+            try { (roots, bytes) = t.Engine == "redis" ? (["data"], await Unpacked(file, ct)) : await Archive.Survey(file, ct); }
+            catch (Exception e) when (e is InvalidDataException or EndOfStreamException) { return new TaskDone(t.TaskId, false, $"The backup cannot be read, so nothing was changed: {e.Message}", 1); }
+            if (roots.Count == 0) return new TaskDone(t.TaskId, false, "The backup is empty, so nothing was changed.", 1);
+            var homeless = roots.Where(r => data.All(d => d.Name != r)).Select(r => r.StartsWith('~') ? $"the folder ./{r[1..]}" : $"the volume '{r}'").ToList();
+            if (homeless.Count > 0) return new TaskDone(t.TaskId, false, $"The backup holds {string.Join(" and ", homeless)}, which this service does not have any more, so nothing was changed. Add it again and deploy, then restore.", 1);
             if (!await Docker.HasImage(Tools, ct)) await Docker.Pull(Tools, null, null, ct);
-            // Look at the whole archive before touching anything: half a restore is worse than none.
-            var script = t.Engine == "redis" ? "gunzip -t /in.gz && rm -rf /data/data/* && gunzip -c /in.gz > /data/data/dump.rdb" : "tar -tzf /in.gz >/dev/null && for d in /data/*; do find \"$d\" -mindepth 1 -delete; done && tar -xzf /in.gz -C /data";
-            var r = await Reconciler.Still(t.ServiceId!, true, () => Toolbox(t.ServiceId!, data, "rw", ["-v", $"{file}:/in.gz:ro"], ["sh", "-c", script], ct), ct);
+            var filled = data.Where(d => roots.Contains(d.Name)).ToList(); // what the backup does not know stays as it is
+            var room = Spare() + await SizeOf(t.ServiceId!, filled, ct);
+            if (bytes > room) return new TaskDone(t.TaskId, false, $"Not enough room on this server, so nothing was changed: the backup unpacks to {Text.Bytes(bytes)} and {Text.Bytes(Math.Max(0, room))} can be used.", 1);
+            var script = t.Engine == "redis" ? "rm -rf /data/data/* && gunzip -c /in.gz > /data/data/dump.rdb" : "for d in /data/*; do find \"$d\" -mindepth 1 -delete || exit 1; done; tar -xzf /in.gz -C /data";
+            // From here on only its own limit ends it. If the agent stops, the container goes on and the next agent waits for it.
+            using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(t.TimeoutSeconds));
+            var r = await Reconciler.Still(t.ServiceId!, true, () => Toolbox(t.ServiceId!, filled, "rw", [$"{file}:/in.gz:ro"], ["sh", "-c", script], limit.Token), ct);
             return new TaskDone(t.TaskId, r.Ok, r.Ok ? "Restored." : Text.Clip(r.Err, 1000), r.Code);
         }
         finally { File.Delete(file); }
@@ -493,6 +544,7 @@ public sealed class NodeHost : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         await _stop.CancelAsync();
+        for (var i = 0; Volatile.Read(ref _dataTasks) > 0 && i < 100; i++) await Task.Delay(100); // a copy lets go of what it froze; a restore goes on without us if it must
         foreach (var s in _streams.Values) s.Cts.Cancel();
         Gate.Dispose();
         _sampler.Dispose();
