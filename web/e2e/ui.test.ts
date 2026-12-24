@@ -81,6 +81,8 @@ test("measurements, costs, agents and settings open without errors", async () =>
   await go("costs"); await p.getByText("By server").waitFor(); await shot("costs");
   await go("access/tokens"); await p.getByLabel("Who is it for?").fill("robot"); await p.getByRole("button", { name: "Create token" }).click(); expect(await p.locator(".snippet pre").first().textContent()).toStartWith("adj_"); await shot("token");
   for (const t of ["addresses", "connections", "assistant", "alerts", "backups", "growth", "account"]) { await go(`settings/${t}`); await p.locator(`[role=tab][aria-selected=true]`).waitFor(); await p.waitForTimeout(150); } await shot("settings");
+  await go("settings/alerts"); await p.getByLabel("Mail server").waitFor(); // the form asks for what the chosen service needs
+  await p.locator("select[name=type]").selectOption("slack"); await p.getByLabel("Address").waitFor(); expect(await p.getByLabel("Mail server").count()).toBe(0);
   await go(""); await p.waitForTimeout(1500); await shot("bridge");
 }, 60_000);
 
