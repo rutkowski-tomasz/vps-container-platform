@@ -30,9 +30,10 @@ case ${1:-test} in
     suites=("$@"); [ ${#suites[@]} -gt 0 ] || suites=(core access assistant git images backups secrets gateway safety telegram platform restart recovery)
     curl -sf http://127.0.0.1:7700/healthz >/dev/null || start || exit 1
     failed=0
-    # platform changes fleet-wide settings and restart takes the server away, so each of those runs alone. recovery also wipes the data.
+    # platform and assistant change fleet-wide settings and answer requests, and restart takes the server away, so each of those runs alone.
+    # recovery also wipes the data.
     together=(); alone=()
-    for s in "${suites[@]}"; do case $s in platform|restart|recovery|telegram) alone+=("$s") ;; *) together+=("$s") ;; esac; done
+    for s in "${suites[@]}"; do case $s in platform|assistant|restart|recovery|telegram) alone+=("$s") ;; *) together+=("$s") ;; esac; done
     pids=(); for s in "${together[@]}"; do timeout "${LIMIT:-300}" bun test "$s.test.ts" >"$ADJ_DATA/$s.log" 2>&1 & pids+=($!); done
     for p in "${pids[@]}"; do wait "$p" || failed=1; done
     for s in "${alone[@]}"; do timeout "${LIMIT:-300}" bun test "$s.test.ts" >"$ADJ_DATA/$s.log" 2>&1 || failed=1; done

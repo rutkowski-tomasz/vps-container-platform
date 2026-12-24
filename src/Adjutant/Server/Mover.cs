@@ -20,6 +20,7 @@ public sealed class Mover(Control c)
         if (s.Moving is { } m) throw new Refusal($"{s.Name} is moving to {c.Store.Nodes.Find(m.To)?.Name} right now.", 409);
         foreach (var n in new[] { from, to }) if (!c.Hub.IsConnected(n.Id)) throw new Refusal($"{n.Name} is offline. The data of {s.Name} can only travel while both servers are there.", 409);
         if (c.Store.Deployments.All.Any(d => d.ServiceId == s.Id && !Deployer.Terminal(d.Status))) throw new Refusal($"A release of {s.Name} is under way. Move it when that is done.", 409);
+        if (c.IsRestoring(s.Id)) throw new Refusal($"{s.Name} is being restored. Move it when that is done.", 409);
         if (!Fits(s, from, to)) throw new Refusal($"{from.Name} has an {from.Facts.Arch} processor and {to.Name} {to.Facts.Arch}, and what {s.Name} stores or runs is made for one kind. Create it on {to.Name} and import its data there.", 409);
     }
 
@@ -58,6 +59,7 @@ public sealed class Mover(Control c)
                 var asked = Stopwatch.StartNew(); // news from an earlier attempt may still be on its way
                 await Until(() => On(id, to.Id, s) switch { { State: RunState.Stopped } => true, { State: RunState.Failed } bad when asked.Elapsed > Settle => throw new Refusal($"{to.Name} could not get it ready: {bad.Error}", 409), _ => false }, Ready, $"{to.Name} did not get ready in time.", ct);
 
+                using var turn = await c.CopyTurn(from.Id, ct); // a backup that is running is finished first, and one that waits finds the new place
                 var still = Stopwatch.StartNew();
                 Edit(id, x => x with { Stopped = true });
                 c.Planner.PushNow();
@@ -81,7 +83,7 @@ public sealed class Mover(Control c)
                 c.Say(by, "moved", name, how);
                 return how;
             }
-            catch (Exception e) when (e is not OperationCanceledException && c.Store.Services.Find(id) is not null)
+            catch (Exception e) when (!ct.IsCancellationRequested && c.Store.Services.Find(id) is not null)
             {
                 Edit(id, x => x with { Placement = [from.Id], Leaving = [], Node = x.Node is null ? null : from.Id, Stopped = x.Moving?.WasStopped ?? x.Stopped, Moving = null });
                 c.Planner.PushNow();
@@ -112,6 +114,7 @@ public sealed class Mover(Control c)
         foreach (var s in c.Store.Services.All.Where(s => s.Moving is not null).ToList())
         {
             Edit(s.Id, x => x with { Stopped = x.Moving!.WasStopped, Moving = null });
+            c.Blobs.DeleteAll($"backup-{s.Id}-move-");
             c.Watch.Open("move", s.Id, Severity.Warning, $"{s.Project}/{s.Name} did not move", "The control plane was restarted on the way. The service goes on where it was, with all its data. Move it again if you still want to.", null);
         }
     }

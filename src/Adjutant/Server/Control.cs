@@ -357,11 +357,26 @@ public sealed class Control : IAsyncDisposable
 
     public async Task<BackupRun> Backup(Service s, bool extra, CancellationToken ct)
     {
-        // One at a time on each server: they all start at the same minute, and the disk has other work too.
-        var turn = _copying.GetOrAdd(s.Placement.FirstOrDefault() ?? "", _ => new(1, 1));
-        await turn.WaitAsync(ct);
-        try { return await BackupNow(s, extra, ct); } finally { turn.Release(); }
+        while (true)
+        {
+            var node = s.Placement.FirstOrDefault() ?? "";
+            using var turn = await CopyTurn(node, ct);
+            s = Store.Services.Find(s.Id) ?? s; // it may have moved while this waited, and what it left behind is old
+            if ((s.Placement.FirstOrDefault() ?? "") == node) return await BackupNow(s, extra, ct);
+        }
     }
+
+    /// <summary>One copy at a time on each server: they all start at the same minute, and the disk has other work too.</summary>
+    public async Task<IDisposable> CopyTurn(string node, CancellationToken ct)
+    {
+        var turn = _copying.GetOrAdd(node, _ => new(1, 1));
+        await turn.WaitAsync(ct);
+        return new Turn(turn);
+    }
+
+    private sealed class Turn(SemaphoreSlim held) : IDisposable { public void Dispose() => held.Release(); }
+
+    public bool IsRestoring(string service) => _restoring.ContainsKey(service);
 
     private async Task<BackupRun> BackupNow(Service s, bool extra, CancellationToken ct)
     {

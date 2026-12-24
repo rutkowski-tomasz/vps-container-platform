@@ -141,6 +141,8 @@ public sealed class BlobStore(string dir) : Node.IBlobs
     public Task Put(string id, string file, CancellationToken ct) { NeedRoom(new FileInfo(file).Length); File.Copy(file, PathOf(id), true); return Task.CompletedTask; }
     public void Delete(string id) { try { File.Delete(PathOf(id)); } catch (IOException) { /* retried by the next sweep */ } }
 
+    public void DeleteAll(string prefix) { if (Directory.Exists(dir)) foreach (var f in Directory.EnumerateFiles(dir, prefix + "*").ToList()) Delete(Path.GetFileName(f)); }
+
     /// <summary>Images are needed until every node has them; site bundles as long as a node might join.</summary>
     public void Sweep(IReadOnlySet<string> keep)
     {

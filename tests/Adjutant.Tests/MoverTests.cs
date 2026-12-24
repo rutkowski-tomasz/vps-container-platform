@@ -82,6 +82,18 @@ public sealed class MoverTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task A_backup_that_waited_for_the_move_copies_the_new_place()
+    {
+        Task<BackupRun>? nightly = null;
+        var answer = _f.Nodes["atlas"].Answer;
+        _f.Nodes["atlas"].Answer = t => { if (t.Kind == "backup") nightly ??= _f.C.Backup(Db, false, default); return answer!(t); };
+        await Move();
+        Assert.True((await nightly!).Ok);
+        Assert.Equal(1, Log().Count(l => l == "atlas backup"));
+        Assert.Contains("borealis backup", Log());
+    }
+
+    [Fact]
     public async Task What_was_stopped_arrives_stopped()
     {
         await _f.Do("service.stop", new() { ["service"] = "main/db" });
@@ -95,7 +107,10 @@ public sealed class MoverTests : IAsyncLifetime
     {
         _f.C.Store.Services.Edit("svc_maindb", s => s with { Moving = new Move("node_borealis", false), Stopped = true });
         Assert.Contains("is moving to borealis", (await Assert.ThrowsAsync<Refusal>(() => _f.Do("service.start", new() { ["service"] = "main/db" }))).Message);
+        var left = _f.C.Blobs.PathOf("backup-svc_maindb-move-m_1");
+        File.WriteAllText(left, "half a copy");
         _f.C.Mover.Resume();
+        Assert.False(File.Exists(left));
         Assert.Equal("node_atlas works", Place);
     }
 
