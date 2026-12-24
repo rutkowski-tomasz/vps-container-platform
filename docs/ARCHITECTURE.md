@@ -137,7 +137,8 @@ database from its latest backup. Services whose only copy of data was on the los
 - Apps are kept apart by one network per project, fewer capabilities than Docker's default, and memory and process limits. That is container
   isolation, not virtual machines: do not host strangers' code.
 - Backups in object storage are compressed, not encrypted. Secrets inside the state are. Use a private bucket.
-- Visitor limits and logs see the address that connects. Behind a CDN that is the CDN's.
+- Visitor limits and logs see the address that connects, or the visitor's own behind Cloudflare. Behind any other CDN it is
+  the CDN's.
 
 ## Finding your way around
 
