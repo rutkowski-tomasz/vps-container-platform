@@ -5,7 +5,7 @@ import { Glob } from "bun";
 import { call, DATA, edge, sh, until } from "./lib";
 
 const T = 180_000, stack = "bk/shop", box = "bk/box";
-const drop = async () => { for (const s of [stack, box]) await call("service.delete", { service: s, deleteData: true }).catch(() => {}); };
+const drop = async () => { for (const s of [stack, box, "bk/pair", "bk/slow"]) await call("service.delete", { service: s, deleteData: true }).catch(() => {}); };
 beforeAll(drop, T); afterAll(drop, T);
 
 const yaml = `
@@ -89,4 +89,81 @@ test("an app's volume is copied and restored, and a broken archive changes nothi
   await expect(call("backup.restore", { service: box, backup: broken.id })).rejects.toThrow(/restore failed|Nothing was changed/);
   await up();
   expect(await run("cat '/files/a b/.hidden'")).toBe("one");
+}, T);
+
+test("a restore looks before it wipes, and leaves alone what the backup does not know", async () => {
+  const pair = (volumes: string[]) => `services:\n  main:\n    image: alpine:3.22\n    init: true\n    command: ["sleep", "infinity"]\n    volumes: [${volumes.map((v) => `"${v}:/${v}"`).join(", ")}]\nvolumes: { ${volumes.map((v) => v + ": {}").join(", ")} }\n`;
+  const deploy = (...volumes: string[]) => call("compose.deploy", { name: "pair", project: "bk", yaml: pair(volumes) });
+  const run = async (command: string) => (await call("service.exec", { service: "bk/pair", container: "main", command })).data.output.trim();
+  const id = (await deploy("left", "right"), await call("service.get", { service: "bk/pair" })).data.id;
+  const since = () => sh("docker", "ps", "-q", "--filter", `label=adj.svc=${id}`).out + sh("docker", "inspect", "-f", "{{.State.StartedAt}}", sh("docker", "ps", "-q", "--filter", `label=adj.svc=${id}`).out).out;
+  await until("it", async () => (await run("echo one > /left/a; echo one > /right/a; echo up")) === "up", 40);
+  const b = (await call("backup.run", { service: "bk/pair" })).data;
+
+  await deploy("left");
+  expect(sh("docker", "volume", "rm", sh("docker", "volume", "ls", "-q", "--filter", `name=${id.replace("_", "-")}_right`).out).code).toBe(0); // as on another server
+  await until("it", async () => (await run("echo two > /left/a; echo up")) === "up", 40);
+  const before = since();
+  await expect(call("backup.restore", { service: "bk/pair", backup: b.id })).rejects.toThrow(/the volume 'right', which this service does not have any more, so nothing was changed/);
+  expect(await run("cat /left/a")).toBe("two");
+  expect(since()).toBe(before); // not even stopped
+
+  await deploy("left", "right", "third");
+  await until("it", async () => (await run("echo mine > /third/a; echo up")) === "up", 40);
+  await call("backup.restore", { service: "bk/pair", backup: b.id });
+  await until("it", async () => (await run("cat /left/a /right/a /third/a")) === "one\none\nmine", 40);
+}, T);
+
+test("a restart in the middle of a restore waits for it", async () => {
+  // Tells at every start how many files it found.
+  await call("service.create", { name: "slow", project: "bk", image: "busybox", command: `sh -c "echo found $(ls /files/many 2>/dev/null | wc -l); exec sleep 100000"`.replace("$(", "`").replace("wc -l)", "wc -l`"), volumes: { files: "/files" } });
+  const run = async (command: string) => (await call("service.exec", { service: "bk/slow", command })).data.output.trim();
+  await until("it", async () => (await run("mkdir -p /files/many && cd /files/many && seq 60000 | split -l 1 -a 5 - n && ls | wc -l")) === "60000", 60);
+  const b = (await call("backup.run", { service: "bk/slow" })).data;
+  await run("rm -r /files/many");
+  const restore = call("backup.restore", { service: "bk/slow", backup: b.id });
+  await until("the restore to write", async () => sh("docker", "ps", "-q", "--filter", "label=adj.tool=rw").out !== "", 60);
+  await call("service.restart", { service: "bk/slow" });
+  await restore;
+  await until("it", async () => (await run("ls /files/many | wc -l")) === "60000", 40);
+  const starts = [...(await call("service.logs", { service: "bk/slow", tail: 50 })).text.matchAll(/found (\d+)/g)].map((m) => +m[1]);
+  expect(starts.length).toBeGreaterThan(1);
+  for (const n of starts.slice(1)) expect(n).toBe(60000);
+}, T);
+
+test("a stack comes back after it was stopped, and what had finished is not run again", async () => {
+  const yaml = `services:
+  init:
+    image: alpine:3.22
+    restart: "no"
+    command: ["sh", "-c", "echo ran >> /data/init"]
+    volumes: ["data:/data"]
+  db:
+    image: alpine:3.22
+    command: ["sh", "-c", "trap 'exit 0' TERM; touch /tmp/ok; while true; do sleep 1 & wait; done"]
+    volumes: ["data:/data"]
+    healthcheck: { test: ["CMD", "test", "-e", "/tmp/ok"], interval: 1s, retries: 20 }
+  web:
+    image: traefik/whoami
+    ports: ["80"]
+    depends_on: { init: { condition: service_completed_successfully }, db: { condition: service_healthy } }
+volumes: { data: {} }
+`;
+  await call("service.delete", { service: "bk/pair", deleteData: true });
+  await call("compose.deploy", { name: "pair", project: "bk", yaml, domain: "pair.bk.localhost" });
+  const answers = async () => (await edge("pair.bk.localhost")).status === 200;
+  const ran = async () => (await call("service.exec", { service: "bk/pair", container: "db", command: "wc -l < /data/init" })).data.output.trim();
+  await until("the stack", answers, 40);
+  expect(await ran()).toBe("1");
+  await call("service.stop", { service: "bk/pair" });
+  await until("it to stop", async () => (await edge("pair.bk.localhost")).status !== 200, 20);
+  await call("service.start", { service: "bk/pair" });
+  await until("the stack again", answers, 40);
+  expect(await ran()).toBe("1");
+  await until("it to be well", async () => (await call("service.get", { service: "bk/pair" })).data.state === "running", 20);
+  // Also when somebody stops a part of it by hand, but what gives up by itself is left alone.
+  const { id } = (await call("service.get", { service: "bk/pair" })).data;
+  sh("docker", "stop", "-t", "1", sh("docker", "ps", "-q", "--filter", `label=adj.svc=${id}`, "--filter", "label=com.docker.compose.service=web").out);
+  await until("the web part again", answers, 90);
+  expect(await ran()).toBe("1");
 }, T);

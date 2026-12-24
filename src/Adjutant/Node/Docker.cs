@@ -34,7 +34,9 @@ public sealed record DkInspect
     public int RestartCount { get; init; }
     public DkNetSettings? NetworkSettings { get; init; }
     public DkInspectConfig? Config { get; init; }
+    public DkInspectHost? HostConfig { get; init; }
 }
+public sealed record DkInspectHost { public DkRestart? RestartPolicy { get; init; } }
 public sealed record DkInspectConfig { public Dictionary<string, JsonElement>? ExposedPorts { get; init; } public Dictionary<string, string>? Labels { get; init; } public string? User { get; init; } public string[]? Env { get; init; } }
 public sealed record DkState
 {

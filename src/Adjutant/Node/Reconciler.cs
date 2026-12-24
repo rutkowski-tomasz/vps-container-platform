@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
@@ -550,7 +551,7 @@ public sealed class Reconciler(Docker docker, Runtimes runtimes, string dataDir,
         if (w.Stopped)
         {
             rt.Endpoints = [];
-            foreach (var c in mine.Where(c => c.State == "running")) await docker.Stop(c.Id, 15, ct);
+            await StopStack(w.ServiceId, mine, 15, ct);
             if (w.Prepare && _status.GetValueOrDefault(w.ServiceId) is not { State: RunState.Stopped }) await PrepareStack(w, ct);
             return Status(w, RunState.Stopped, 0);
         }
@@ -579,7 +580,16 @@ public sealed class Reconciler(Docker docker, Runtimes runtimes, string dataDir,
                 return Status(w, RunState.Failed, 0, Text.Tail(Complaint(up.Err + up.Out), 600), serving: known.Length > 0 ? rt.Serving : null);
             }
             Files.WritePrivate(applied, hash);
+            File.Delete(Path.Combine(dir, "halted"));
             _failed.TryRemove(w.ServiceId, out _);
+            mine = await docker.List($"{SvcLabel}={w.ServiceId}", ct);
+        }
+        else if (await Idle(w, mine, ct) is { Length: > 0 } idle)
+        {
+            // Stopped by us or by hand, not by itself. This way Compose keeps to their order and leaves finished one-shots alone.
+            var up = await Compose(w, ["up", "-d", "--no-recreate", "--no-deps", "--pull", "never", "--wait-timeout", w.Health.GraceSeconds.ToString(), .. idle], TimeSpan.FromMinutes(10), ct);
+            if (!up.Ok) throw new DockerException($"the stack does not start again: {Text.Tail(Complaint(up.Err + up.Out), 600)}", HttpStatusCode.InternalServerError);
+            File.Delete(Path.Combine(dir, "halted"));
             mine = await docker.List($"{SvcLabel}={w.ServiceId}", ct);
         }
         var endpoints = new List<Backend>();
@@ -604,10 +614,38 @@ public sealed class Reconciler(Docker docker, Runtimes runtimes, string dataDir,
     {
         Directory.CreateDirectory(StackDir(w.ServiceId));
         await docker.EnsureNetwork(NetworkOf(w.Project), ct);
+        File.Delete(Path.Combine(StackDir(w.ServiceId), "applied")); // left when it lived here before; nothing has been started yet this time
         StackFiles.Write(w.Compose!, StackDir(w.ServiceId));
         var pull = await Compose(w, ["pull", "--quiet", "--ignore-buildable"], TimeSpan.FromMinutes(20), ct);
         var made = await Compose(w, ["create", .. pull.Ok ? Array.Empty<string>() : ["--pull", "never"]], TimeSpan.FromMinutes(20), ct);
         if (!made.Ok) throw new RolloutFailed(Text.Tail(Complaint(pull.Ok ? made.Err + made.Out : pull.Err + pull.Out), 600));
+    }
+
+    /// <summary>Stops a stack and remembers which containers were at work, because some of them end with code 0 when asked to stop.</summary>
+    private async Task StopStack(string serviceId, DkContainer[] all, int seconds, CancellationToken ct)
+    {
+        var busy = all.Where(c => c.State is "running" or "restarting" or "paused").ToList();
+        if (busy.Count == 0) return;
+        var file = Path.Combine(StackDir(serviceId), "halted");
+        Files.WritePrivate(file, string.Join('\n', busy.Select(c => c.Id).Concat(File.Exists(file) ? File.ReadAllLines(file) : []).Distinct()));
+        await Task.WhenAll(busy.Select(c => docker.Stop(c.Id, seconds, ct)));
+    }
+
+    /// <summary>The parts of a stack that stand still but should not: finished one-shots and what gave up by itself are left out.</summary>
+    private async Task<string[]> Idle(Workload w, DkContainer[] all, CancellationToken ct)
+    {
+        var still = all.Where(c => c.State is "exited" or "created").ToList();
+        if (still.Count == 0) return [];
+        var file = Path.Combine(StackDir(w.ServiceId), "halted");
+        var halted = File.Exists(file) ? File.ReadAllLines(file).ToHashSet() : [];
+        var idle = new List<string>();
+        foreach (var c in still)
+        {
+            if (c.Labels.GetValueOrDefault("com.docker.compose.service") is not { } name) continue;
+            // Docker itself restarts what crashes under these two policies, so exited means that somebody stopped it.
+            if (halted.Contains(c.Id) || c.Labels.GetValueOrDefault("adj.oneshot") != "1" && (await docker.Inspect(c.Id, ct)).HostConfig?.RestartPolicy?.Name is "always" or "unless-stopped") idle.Add(name);
+        }
+        return [.. idle.Distinct()];
     }
 
     // ── Sleep and wake ──────────────────────────────────────────────────────
@@ -627,7 +665,9 @@ public sealed class Reconciler(Docker docker, Runtimes runtimes, string dataDir,
                 rt.Endpoints = []; // new requests now queue behind Wake
                 rt.State = RunState.Asleep;
                 if (endpoints.Any(e => Volatile.Read(ref e.InFlight) > 0)) { rt.Endpoints = endpoints; rt.State = RunState.Running; continue; }
-                foreach (var c in await docker.List($"{SvcLabel}={rt.Id}", ct)) if (c.State == "running") await docker.Stop(c.Id, 10, ct);
+                var all = await docker.List($"{SvcLabel}={rt.Id}", ct);
+                if (w.Kind == ServiceKind.Compose) await StopStack(rt.Id, all, 10, ct);
+                else foreach (var c in all) if (c.State == "running") await docker.Stop(c.Id, 10, ct);
                 _status[rt.Id] = Status(w, RunState.Asleep, 0, serving: w.DeploymentId);
                 Log.Info("node", $"{w.Project}/{w.Name}: idle for {Text.Span(rt.Idle)}, asleep");
             }
@@ -636,6 +676,9 @@ public sealed class Reconciler(Docker docker, Runtimes runtimes, string dataDir,
         }
     }
 
+    /// <summary>How long a visitor waits when something else is busy with the service.</summary>
+    internal TimeSpan WakePatience { get; init; } = TimeSpan.FromSeconds(60);
+
     /// <summary>Starts a sleeping service because a request is waiting for it.</summary>
     public async Task<bool> Wake(string serviceId)
     {
@@ -643,8 +686,8 @@ public sealed class Reconciler(Docker docker, Runtimes runtimes, string dataDir,
         var w = Spec.Workloads.FirstOrDefault(x => x.ServiceId == serviceId);
         if (w is null || w.Stopped) return false;
         var gate = _locks.GetOrAdd(serviceId, _ => new(1, 1));
+        if (!await gate.WaitAsync(WakePatience)) { Log.Warn("node", $"{w.Project}/{w.Name} could not be woken yet: its files are being copied"); return false; }
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(60));
-        await gate.WaitAsync(limit.Token);
         try
         {
             if (rt.Endpoints.Length > 0) return true;
@@ -652,8 +695,7 @@ public sealed class Reconciler(Docker docker, Runtimes runtimes, string dataDir,
             var clock = Stopwatch.StartNew();
             var hash = HashOf(w);
             var all = await docker.List($"{SvcLabel}={serviceId}", limit.Token);
-            if (w.Kind == ServiceKind.Compose) await Compose(w, ["start"], TimeSpan.FromSeconds(60), limit.Token);
-            else
+            if (w.Kind != ServiceKind.Compose)
             {
                 var mine = all.Where(c => c.Labels.GetValueOrDefault(HashLabel) == hash).ToList();
                 await Task.WhenAll(mine.Select(c => docker.Start(c.Id, limit.Token)));
@@ -693,6 +735,14 @@ public sealed class Reconciler(Docker docker, Runtimes runtimes, string dataDir,
         return data;
     }
 
+    /// <summary>Does something with a service while no rollout, copy, sleep or wake is at work on it.</summary>
+    public async Task<T> Alone<T>(string serviceId, Func<Task<T>> work, CancellationToken ct)
+    {
+        var gate = _locks.GetOrAdd(serviceId, _ => new(1, 1));
+        await gate.WaitAsync(ct);
+        try { return await work(); } finally { gate.Release(); }
+    }
+
     /// <summary>
     /// Does something with a service's files while nothing changes them, and keeps rollouts, sleep and wake away meanwhile.
     /// For a copy its processes are only frozen. All files are then from one moment, as after a power cut, which is what
@@ -708,7 +758,8 @@ public sealed class Reconciler(Docker docker, Runtimes runtimes, string dataDir,
             var rt = runtimes.For(serviceId);
             var all = await docker.List($"{SvcLabel}={serviceId}", ct);
             if (stop) rt.Endpoints = []; // unpublished first, so that nobody takes it for a crash
-            await Task.WhenAll(all.Where(c => c.State == "running" || stop && c.State is "restarting" or "paused").Select(async c =>
+            if (stop && Directory.Exists(StackDir(serviceId))) await StopStack(serviceId, all, 30, ct);
+            else await Task.WhenAll(all.Where(c => c.State == "running" || stop && c.State is "restarting" or "paused").Select(async c =>
             {
                 held.Add(c.Id);
                 if (stop) await docker.Stop(c.Id, 30, ct); else await docker.Pause(c.Id, ct);
@@ -720,12 +771,11 @@ public sealed class Reconciler(Docker docker, Runtimes runtimes, string dataDir,
             using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(90)); // also when the work was cancelled
             try
             {
-                var w = Spec.Workloads.FirstOrDefault(x => x.ServiceId == serviceId);
                 if (!stop) await Task.WhenAll(held.Select(id => docker.Unpause(id, limit.Token)));
-                else if (!held.IsEmpty && w?.Kind == ServiceKind.Compose) await Compose(w, ["start"], TimeSpan.FromSeconds(80), limit.Token); // knows the order
+                else if (Spec.Workloads.FirstOrDefault(x => x.ServiceId == serviceId) is { Kind: ServiceKind.Compose, Stopped: false } w) _status[serviceId] = await ApplyCompose(w, limit.Token);
                 else foreach (var id in held) await docker.Start(id, limit.Token);
             }
-            catch (Exception e) when (e is DockerException or HttpRequestException or OperationCanceledException) { Log.Error("node", $"{serviceId} did not continue after its files were copied", e); }
+            catch (Exception e) { Log.Error("node", $"{serviceId} did not continue after its files were copied, trying again", e); }
             gate.Release();
             Kick(serviceId);
         }
@@ -747,7 +797,7 @@ public sealed class Reconciler(Docker docker, Runtimes runtimes, string dataDir,
             Log.Warn("node", $"waiting for the restore of {id} that was running when the agent stopped");
             _ = Task.Run(async () =>
             {
-                try { while ((await docker.List(ToolLabel, ct)).Any(x => x.Id == c.Id && x.State == "running")) await Task.Delay(500, ct); }
+                try { while ((await docker.List(ToolLabel, ct)).Any(x => x.Id == c.Id && x.State == "running")) await Task.Delay(500, ct); await docker.Remove(c.Id, ct); }
                 catch (Exception e) when (e is DockerException or HttpRequestException) { Log.Warn("node", $"lost sight of the restore of {id}: {e.Message}"); }
                 finally { gate.Release(); Kick(id); }
             }, ct);

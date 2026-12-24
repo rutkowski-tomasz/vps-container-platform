@@ -6,6 +6,52 @@ namespace Adjutant.Node;
 
 public static class Archive
 {
+    /// <summary>Reads a backup to its end: which folders it fills, and how much room they take. Throws when it is damaged.</summary>
+    public static async Task<(IReadOnlyList<string> Roots, long Bytes)> Survey(string tarGz, CancellationToken ct)
+    {
+        await using var f = File.OpenRead(tarGz);
+        await using var gz = new GZipStream(f, CompressionMode.Decompress);
+        await using var tar = new TarReader(gz);
+        var roots = new SortedSet<string>(StringComparer.Ordinal);
+        long bytes = 0;
+        while (await tar.GetNextEntryAsync(cancellationToken: ct) is { } e)
+        {
+            var parts = e.Name.Split('/', StringSplitOptions.RemoveEmptyEntries).SkipWhile(p => p == ".").ToList();
+            if (parts.Contains("..")) throw new InvalidDataException($"it wants to write to {e.Name}");
+            if (parts.Count == 0) continue;
+            roots.Add(parts[0]);
+            bytes += e.Length + 1024;
+        }
+        await gz.CopyToAsync(Stream.Null, ct); // the checksum comes last
+        return ([.. roots], bytes);
+    }
+
+    /// <summary>Passes everything on and looks now and then whether there is still room for it.</summary>
+    public sealed class Careful(Stream to, Func<long> room, int every = 8 << 20) : Stream
+    {
+        private long _next;
+        private void Look(int more)
+        {
+            if ((_next -= more) > 0) return;
+            _next = every;
+            if (room() <= 0) throw new Refusal("Stopped, because this server's disk is almost full and a full disk would hurt everything on it. Free some space, keep fewer backups, or send them to object storage.");
+        }
+        public override void Write(byte[] buffer, int offset, int count) { Look(count); to.Write(buffer, offset, count); }
+        public override void Write(ReadOnlySpan<byte> buffer) { Look(buffer.Length); to.Write(buffer); }
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken ct = default) { Look(buffer.Length); return to.WriteAsync(buffer, ct); }
+        public override void Flush() => to.Flush();
+        public override Task FlushAsync(CancellationToken ct) => to.FlushAsync(ct);
+        public override bool CanRead => false;
+        public override bool CanSeek => false;
+        public override bool CanWrite => true;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        protected override void Dispose(bool disposing) { if (disposing) to.Dispose(); base.Dispose(disposing); }
+    }
+
     /// <summary>
     /// Written by hand because TarFile judges links by their text: "deep/up -> ../.." is inside, and so seems
     /// "out -> deep/up/..", which is not. Here nothing is ever written through a link that leaves the folder.

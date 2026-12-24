@@ -195,6 +195,58 @@ test("a stack on another server is backed up through the control plane, and rest
   expect(frozen()).toBe("");
 }, T);
 
+const rows = async () => (await call("service.exec", { service: "fleet/client", command: `psql "$DATABASE_URL" -Atc "select count(*) from b"` })).data.output.trim();
+const home = async (s: string) => { const { placement } = await service(s); return (await nodes()).filter((n) => placement.includes(n.id)).map((n) => n.name).join(); };
+const containers = (n: number, name: string) => on(n, `docker ps -a --format '{{.Names}} {{.State}}' | grep ${name}`).out;
+
+test("a database and a stack move to another server with everything they keep", async () => {
+  const had = await rows();
+  const l = load(1, "notes.fleet.localhost", 20);
+  console.log(`      ${(await call("service.move", { service: "fleet/db", node: "vps1" })).text}`);
+  expect(await home("fleet/db")).toBe("vps1");
+  await until("the app to find it again", async () => (await rows()) === had, 60);
+  await until("the old place to be empty", async () => containers(2, "fleet-db") === "");
+  expect((await l.stop()).bad).toEqual([]); // nobody else noticed
+
+  const id = (await service("fleet/notes")).id.replace("_", "-");
+  console.log(`      ${(await call("service.move", { service: "fleet/notes", node: "vps3" })).text}`);
+  for (const n of [1, 2, 3]) await until(`vps${n} to route there`, async () => (await via(n, "notes.fleet.localhost")).status === 200);
+  expect(await inNotes("cat /pages/title; ls /pages/many | wc -l")).toBe("first\n60000");
+  expect([containers(2, id), containers(3, id).split("\n").length]).toEqual(["", 2]);
+  await inNotes("echo moved > /pages/title; rm -r /pages/many/xaaaa; true");
+  await call("service.move", { service: "fleet/notes", node: "vps2" }); // over the copy that stayed behind
+  expect(await inNotes("cat /pages/title; ls /pages/many | wc -l")).toBe("moved\n60000");
+  await inNotes("echo first > /pages/title");
+}, T);
+
+test("a move that is cut off ends where it began, and can be done again", async () => {
+  const had = await rows();
+  const going = call("service.move", { service: "fleet/db", node: "vps2" }).then(() => "moved", (e) => e.message);
+  await until("it to stand still", async () => (await service("fleet/db")).stopped, 60);
+  on(1, "systemctl kill -s KILL adjutant");
+  expect(await going).not.toBe("moved");
+  await until("the control plane", async () => (await nodes()).every((n) => n.status === "online"), 60);
+  await until("the database", async () => (await rows()) === had, 60);
+  expect([await home("fleet/db"), (await service("fleet/db")).stopped]).toEqual(["vps1", false]);
+  expect((await call("incident.list")).data.some((i: any) => i.kind === "move" && /did not move/.test(i.title))).toBe(true);
+  await call("service.move", { service: "fleet/db", node: "vps2" });
+  await until("the database on vps2", async () => (await rows()) === had, 60);
+  expect((await call("incident.list")).data.some((i: any) => i.kind === "move" && !i.resolvedAt)).toBe(false);
+}, T);
+
+test("a server is emptied completely, data included", async () => {
+  const had = await rows();
+  expect((await call("node.drain", { node: "vps2" })).text).toMatch(/Staying, because their data is there: .*fleet\/db/);
+  await call("node.drain", { node: "vps2", withData: true });
+  await until("it to be empty", async () => (await call("service.list")).data.every((s: any) => s.kind === "static" || !s.placement.includes("vps2")) && !(await home("fleet/db")).includes("vps2") && !(await home("fleet/notes")).includes("vps2"), 120);
+  await until("the database", async () => (await rows()) === had, 60);
+  await until("no container of ours", async () => on(2, "docker ps -q --filter label=adj.svc").out === "", 60);
+  await call("node.update", { node: "vps2", cordoned: false });
+  await until("it to take work again", async () => (await node("vps2")).status === "online");
+  for (const s of ["fleet/db", "fleet/notes"]) await call("service.move", { service: s, node: "vps2" });
+  expect(await inNotes("cat /pages/title; ls /pages/many | wc -l")).toBe("first\n60000");
+}, T);
+
 const agent = () => on(2, "systemctl show -p MainPID --value adjutant").out;
 const replaced = (pid: string) => until("the new process", async () => agent() !== pid && agent() !== "0", 60);
 const tools = (mode: string) => on(2, `docker ps -q --filter label=adj.tool=${mode}`).out;
