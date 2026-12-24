@@ -1,5 +1,5 @@
-import { createEffect, createRoot, createSignal } from "solid-js";
-import { act, alarm, fleet, get, go, link, say } from "./state";
+import { createEffect, createRoot, createSignal, on } from "solid-js";
+import { act, alarm, demo, fleet, get, go, link, place, say } from "./state";
 import type { Answer } from "./types";
 import type { Mode } from "./reactor";
 
@@ -8,20 +8,21 @@ export const [mode, setMode] = createSignal<Mode>("idle");
 export const [level, setLevel] = createSignal(0);
 export const [heard, setHeard] = createSignal("");
 const [answer, putAnswer] = createSignal<Answer>();
-let fade: ReturnType<typeof setTimeout>, from = "";
+let fade: ReturnType<typeof setTimeout>, settled = true;
 /** A spoken remark leaves by itself; anything to read or decide stays until it is dealt with or you go elsewhere. */
 export function setAnswer(a?: Answer) {
-  clearTimeout(fade); putAnswer(a); from = a?.go ? "" : location.hash;
+  clearTimeout(fade); putAnswer(a); settled = !a?.go;
   if (a && !a.proposal && !a.detail && !a.choices?.length) fade = setTimeout(() => putAnswer(undefined), Math.max(7000, a.speech.length * 75));
 }
-addEventListener("hashchange", () => { if (!from) from = location.hash; else if (location.hash !== from) setAnswer(undefined); });
+createRoot(() => createEffect(on(place, () => { if (settled) setAnswer(undefined); settled = true; }, { defer: true })));
 export { answer };
 export const [briefing, setBriefing] = createSignal("");
-export const [aloud, setAloud] = createSignal(localStorage.getItem("aloud") === "yes");
-export const keepAloud = (yes: boolean) => { setAloud(yes); localStorage.setItem("aloud", yes ? "yes" : "no"); if (!yes) speechSynthesis?.cancel(); };
+const recall = () => { try { return localStorage.getItem("aloud"); } catch { return null; } };
+export const [aloud, setAloud] = createSignal(recall() === "yes");
+export const keepAloud = (yes: boolean) => { setAloud(yes); try { localStorage.setItem("aloud", yes ? "yes" : "no"); } catch { /* only for this visit */ } if (!yes) speechSynthesis?.cancel(); };
 
 const Recognition = (globalThis as any).SpeechRecognition ?? (globalThis as any).webkitSpeechRecognition;
-export const canListen = !!Recognition;
+export const canListen = !!Recognition && !demo;
 let talk: string | undefined, session: any, meter: (() => void) | undefined;
 
 export const greeting = () => { const h = new Date().getHours(); return h < 5 ? "Still up?" : h < 12 ? "Good morning." : h < 18 ? "Good afternoon." : "Good evening."; };

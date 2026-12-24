@@ -21,6 +21,8 @@ const brotli = (): Plugin => ({
 /** The demo is one file: everything inlined, talking to a simulated fleet instead of a server. */
 const single = (): Plugin => ({
   name: "single-file", apply: "build", enforce: "post",
+  transformIndexHtml: (html) => html.replace(/\n *<link rel="(icon|manifest)"[^>]*>/g, "").replace("<title>Adjutant</title>", `<title>Adjutant, simulated fleet</title>
+    <meta name="claude:search" content="Interactive demo of Adjutant, a control room for a fleet of small servers. A radial dial shows each server as a ring and each service as an arc; you can click services, drag them between servers, release, read logs, check costs, answer an agent's request and type commands in plain words. All data is simulated. Similar to a self-hosted Heroku, Dokploy or Coolify dashboard." />`),
   generateBundle: { order: "post", handler(_, bundle) {
     const html = Object.values(bundle).find((f) => f.fileName.endsWith(".html"));
     if (!html || html.type !== "asset") return;

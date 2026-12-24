@@ -33,6 +33,7 @@ export class Reactor {
     const io = new IntersectionObserver((e) => { this.visible = e[0].isIntersecting; if (this.visible) this.wake(); }); io.observe(canvas);
     const scheme = matchMedia("(prefers-color-scheme: light)"), theme = () => { this.theme(); this.draw(); };
     scheme.addEventListener("change", theme);
+    const mo = new MutationObserver(theme); mo.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
     const back = () => { if (!document.hidden) this.wake(); };
     document.addEventListener("visibilitychange", back);
     // A click opens; dragging a service onto another ring moves it to that server. Touch keeps scrolling the page.
@@ -48,7 +49,7 @@ export class Reactor {
     const leave = () => { if (!this.drag) this.point(undefined); };
     canvas.addEventListener("pointerdown", down); canvas.addEventListener("pointerup", up); canvas.addEventListener("pointercancel", up); canvas.addEventListener("click", click);
     canvas.addEventListener("pointermove", move); canvas.addEventListener("pointerleave", leave);
-    this.stop.push(() => { ro.disconnect(); io.disconnect(); scheme.removeEventListener("change", theme); document.removeEventListener("visibilitychange", back); canvas.removeEventListener("pointermove", move); canvas.removeEventListener("pointerleave", leave); cancelAnimationFrame(this.raf); this.raf = -1; });
+    this.stop.push(() => { ro.disconnect(); io.disconnect(); mo.disconnect(); scheme.removeEventListener("change", theme); document.removeEventListener("visibilitychange", back); canvas.removeEventListener("pointermove", move); canvas.removeEventListener("pointerleave", leave); cancelAnimationFrame(this.raf); this.raf = -1; });
     this.theme();
     document.fonts?.ready.then(() => { this.layout(); this.wake(); });
   }
@@ -58,7 +59,7 @@ export class Reactor {
     const s = getComputedStyle(this.canvas), v = (n: string) => { this.g.fillStyle = "#000"; this.g.fillStyle = s.getPropertyValue(n).trim(); return this.g.fillStyle as string; };
     // light-dark() only resolves on real properties, so read them from one.
     this.ink = s.color; this.gold = s.outlineColor; this.red = s.borderTopColor; this.ground = s.backgroundColor || v("--ground");
-    this.light = matchMedia("(prefers-color-scheme: light)").matches;
+    const [r, gr, b] = this.ground.match(/[\d.]+/g)!.map(Number); this.light = r + gr + b > (this.ground.startsWith("color") ? 1.5 : 380);
   }
 
   private resize() {

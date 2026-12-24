@@ -72,11 +72,13 @@ export const full = (s: Service) => `${s.project}/${s.name}`;
 
 // ── Places ────────────────────────────────────────────────────────────────
 
-const read = () => { const h = location.hash.replace(/^#\/?/, ""); return h.startsWith("setup=") ? ["setup", h.slice(6)] : h.split("/").filter(Boolean).map(decodeURIComponent); };
-const [place, setPlace] = createSignal(read());
-addEventListener("hashchange", () => setPlace(read()));
+const parse = (h: string) => { h = h.replace(/^#?\/?/, ""); return h.startsWith("setup=") ? ["setup", h.slice(6)] : h.split("/").filter(Boolean).map(decodeURIComponent); };
+const [place, setPlace] = createSignal(parse(location.hash));
 export { place };
-export const go = (to: string) => { const h = "#/" + (to === "bridge" ? "" : to); if (location.hash !== h) location.hash = h; };
+/** The demo may run inside a frame that owns the address, so it keeps its place to itself. */
+export const go = (to: string) => { const h = "#/" + (to === "bridge" ? "" : to); if (demo) setPlace(parse(h)); else if (location.hash !== h) location.hash = h; };
+if (demo) addEventListener("click", (e) => { const h = (e.target as HTMLElement).closest?.("a")?.getAttribute("href"); if (h?.startsWith("#/")) { e.preventDefault(); go(h.slice(2)); } });
+else addEventListener("hashchange", () => setPlace(parse(location.hash)));
 
 // ── Doing things ──────────────────────────────────────────────────────────
 
