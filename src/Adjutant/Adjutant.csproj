@@ -26,6 +26,8 @@
 
   <ItemGroup>
     <RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="5" />
+    <!-- Collect after 4 MB. The default follows the size of the CPU cache, which on shared servers is that of the whole host: 150 MB under load, and no faster. -->
+    <RuntimeHostConfigurationOption Include="System.GC.Gen0MaxBudget" Value="4194304" />
     <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.*" />
     <PackageReference Include="Yarp.ReverseProxy" Version="2.3.*" />
     <PackageReference Include="YamlDotNet" Version="18.*" />

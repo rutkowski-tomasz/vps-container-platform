@@ -37,7 +37,7 @@ public sealed class Panel(Control c)
         catch (BadHttpRequestException e) { await Fail(ctx, e.StatusCode, e.Message); }
         catch (JsonException) { await Fail(ctx, 400, "The body is not valid JSON."); }
         catch (OperationCanceledException) when (ctx.RequestAborted.IsCancellationRequested) { }
-        catch (Exception e) { Log.Error("http", path, e); await Fail(ctx, 500, "Something broke inside Adjutant. Its log has the details."); }
+        catch (Exception e) { Log.Error("http", path.StartsWith("/join/", StringComparison.Ordinal) || path.StartsWith("/hooks/", StringComparison.Ordinal) ? path[..6] + "…" : path, e); /* the rest of those opens doors */ await Fail(ctx, 500, "Something broke inside Adjutant. Its log has the details."); }
     }
 
     private static async Task Fail(HttpContext ctx, int status, string message)

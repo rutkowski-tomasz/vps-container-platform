@@ -8,6 +8,7 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 
 namespace Adjutant.Cli;
 
@@ -253,10 +254,20 @@ public static class Commands
         if (args.Count == 0) return o;
         var schema = JsonNode.Parse(await r.Http.GetStringAsync("/api"))!["actions"]!.AsArray().FirstOrDefault(a => a!["name"]!.GetValue<string>() == action)?["schema"] ?? throw new Refusal($"There is no action '{action}'. Try: adj actions {action.Split('.')[0]}");
         var props = schema["properties"] as JsonObject ?? [];
-        foreach (var arg in args)
+        for (var n = 0; n < args.Count; n++)
         {
+            var arg = args[n];
+            if (arg.StartsWith("--", StringComparison.Ordinal) && arg.Length > 2) // --key value, --key=value and --flag work as well
+            {
+                var cut = arg.IndexOf('=');
+                var name = Regex.Replace(arg[2..(cut < 0 ? arg.Length : cut)], "-(.)", m => m.Groups[1].Value.ToUpperInvariant());
+                if (cut >= 0) arg = name + arg[cut..];
+                else if (props[name]?["type"]?.GetValue<string>() == "boolean" && (n + 1 == args.Count || args[n + 1] is not ("true" or "false"))) arg = name + "=true";
+                else if (n + 1 < args.Count) arg = $"{name}={args[++n]}";
+                else throw new Refusal($"--{name} needs a value.");
+            }
             var i = arg.IndexOf('=');
-            var key = i > 0 ? arg[..i] : (schema["required"] as JsonArray)?.Select(x => x!.GetValue<string>()).FirstOrDefault(k => !o.ContainsKey(k)) ?? props.First().Key;
+            var key = i > 0 ? arg[..i] : (schema["required"] as JsonArray)?.Select(x => x!.GetValue<string>()).FirstOrDefault(k => !o.ContainsKey(k)) ?? (o.Count == 0 ? props.First().Key : throw new Refusal($"'{arg}' does not belong to anything. Write arguments as key=value."));
             var value = i > 0 ? arg[(i + 1)..] : arg;
             var dot = key.IndexOf('.');
             if (dot > 0) { (o[key[..dot]] ??= new JsonObject()).AsObject()[key[(dot + 1)..]] = value; continue; } // env.KEY=value
@@ -265,7 +276,7 @@ public static class Commands
             o[key] = props[key]?["type"]?.GetValue<string>() switch
             {
                 "boolean" => value is "true" or "yes" or "1" or "on",
-                "integer" => long.TryParse(value, out var n) ? n : throw new Refusal($"{key} must be a whole number."),
+                "integer" => long.TryParse(value, out var whole) ? whole : throw new Refusal($"{key} must be a whole number."),
                 "number" => double.TryParse(value, System.Globalization.CultureInfo.InvariantCulture, out var d) ? d : throw new Refusal($"{key} must be a number."),
                 "object" or "array" => JsonNode.Parse(value),
                 _ => value,
