@@ -96,6 +96,9 @@ public sealed class Assistant
         finally { talk.Turn.Release(); }
     }
 
+    /// <summary>What was proposed has been answered some other way, so a later "yes" must not mean it.</summary>
+    public void Forget(Actor actor, string conversation) { lock (_talks) if (_talks.TryGetValue($"{actor.Name}|{conversation}", out var talk)) talk.Pending = null; }
+
     // ── Grammar ─────────────────────────────────────────────────────────────
 
     private static string Normalise(string s)

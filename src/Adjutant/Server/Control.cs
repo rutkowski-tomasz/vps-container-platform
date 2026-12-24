@@ -40,6 +40,7 @@ public sealed class Control : IAsyncDisposable
     public Advisor Advisor { get; }
     public Briefing Briefing { get; }
     public Assistant Assistant { get; }
+    public Telegram Telegram { get; }
     public Actions Actions { get; }
     public NodeHost Local { get; }
 
@@ -63,6 +64,7 @@ public sealed class Control : IAsyncDisposable
         Advisor = new Advisor(this);
         Briefing = new Briefing(this);
         Assistant = new Assistant(this);
+        Telegram = new Telegram(this);
         Actions = new Actions(this);
         Live = new Live(this);
         Local = new NodeHost(Path.Combine(DataDir, "node"), Blobs, options.Ports);
@@ -93,6 +95,7 @@ public sealed class Control : IAsyncDisposable
         var recovered = Recovery.Begin(this, facts.PublicIp);
         Hub.Attach(Planner.LocalNode, new LocalConnection(Local), facts);
         Deployer.Resume();
+        Telegram.Sync();
         if (recovered) _ = Task.Run(async () => { try { await Recovery.Finish(this, _stop.Token); } catch (Exception e) when (e is not OperationCanceledException) { Log.Error("recovery", "finish", e); } });
         _ = Clock();
         DomainsChanged();
@@ -262,7 +265,7 @@ public sealed class Control : IAsyncDisposable
 
     public void Announce(Approval a)
     {
-        foreach (var c in Store.Settings.Channels) _ = Notifier.Send(c, $"{a.By.Name} asks for permission", $"{a.Summary}{(a.Why is null ? "" : $"\n{a.Why}")}", Severity.Warning, false);
+        foreach (var c in Store.Settings.Channels) _ = Notifier.Send(c, $"{a.By.Name} asks for permission", $"{a.Summary}{(a.Why is null ? "" : $"\n{a.Why}")}", Severity.Warning, false, Telegram.For(a));
     }
 
     // ── Work on services ────────────────────────────────────────────────────
@@ -401,6 +404,7 @@ public sealed class Control : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         await _stop.CancelAsync();
+        Telegram.Dispose();
         await _domains.DisposeAsync();
         Metrics.Flush();
         await Local.DisposeAsync();

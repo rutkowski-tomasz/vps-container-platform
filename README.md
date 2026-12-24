@@ -53,6 +53,9 @@ Everyday sentences are understood on your server, instantly and without a model.
 rest goes to Claude, up to a monthly limit you set. It uses Claude Opus 5.6, which needs an Anthropic organization with 30-day data
 retention; *Settings → Assistant* takes any other model. Whatever cannot be undone is proposed, never just done.
 
+Away from your desk, the same assistant answers in a Telegram chat: *Settings → Assistant → On your phone*. Problems and
+your agents' requests arrive there with buttons, and it obeys only the person who paired the chat.
+
 ## For agents
 
 ```sh

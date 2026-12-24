@@ -158,6 +158,7 @@ public sealed partial class Actions
 
     private async Task<Reply> Run(ActionDef def, JsonElement args, Actor actor, ApiToken? token, CancellationToken ct, IReadOnlyList<string>? allowed = null)
     {
+        if (actor.TokenId == Assist.Telegram.Via && Assist.Telegram.Secretive.Contains(def.Name)) throw new Refusal("The answer to that is a secret, and a chat is not the place for it. Open the control room.", 403);
         try
         {
             var logged = def.Risk != Risk.Read && def.Name is not ("ask" or "approval.decide");

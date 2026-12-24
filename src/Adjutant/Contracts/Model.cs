@@ -368,6 +368,9 @@ public sealed record NotifyChannel
     public required string Target { get; init; }
     public Severity MinSeverity { get; set; } = Severity.Warning;
     public bool Deployments { get; init; }
+    /// <summary>The chat also gives orders and answers requests, in the name of <see cref="Owner"/>.</summary>
+    public bool Listen { get; init; }
+    public string? Owner { get; init; }
 }
 
 public sealed record RegistryLogin
