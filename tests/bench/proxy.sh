@@ -9,7 +9,6 @@ bin=${ADJ_BIN:-$here/../../artifacts/adj}
 rounds=${ROUNDS:-3} each=${SECONDS_EACH:-8}
 work=$(mktemp -d "${TMPDIR:-/tmp}/adj-bench-XXXXXX")
 export ADJ_DATA=$work/data ADJ_BIN=$bin ADJ_LINK=17443
-backend=127.0.0.1:18080
 
 finish() {
   "$here/../e2e/run.sh" stop || true

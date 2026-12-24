@@ -142,7 +142,8 @@ test("upgrading an agent drops no request", async () => {
   const pid = on(2, "systemctl show -p MainPID --value adjutant").out;
   const l = load(2, "pinned.fleet.localhost");
   await Bun.sleep(500);
-  expect((await call("node.upgrade", { node: "vps2" })).text).toContain("vps2");
+  // Right after a restart the control plane still waits for its nodes, and says so instead of losing the order.
+  await until("vps2 to take the order", async () => (await call("node.upgrade", { node: "vps2" })).text.includes("vps2 now runs"));
   await until("the new process", async () => { const now = on(2, "systemctl show -p MainPID --value adjutant").out; return now !== pid && now !== "0"; });
   await until("it to report in", async () => { const n = await node("vps2"); return n.status === "online" && (await call("node.list")).data.length === 3; });
   await Bun.sleep(3000);
