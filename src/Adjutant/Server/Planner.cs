@@ -68,7 +68,7 @@ public sealed partial class Planner(Store store, Vault vault, Hub hub)
         var routes = new List<Route>();
         foreach (var s in store.Services.All.OrderBy(s => s.Id, StringComparer.Ordinal))
             foreach (var d in s.Domains)
-                routes.Add(new Route { Host = d.Host, PathPrefix = d.PathPrefix, ServiceId = s.Id, Port = d.Port, ComposeService = d.ComposeService, RedirectTo = d.RedirectTo, BasicAuth = d.BasicAuth, Nodes = [.. s.Placement.Distinct()] });
+                routes.Add(new Route { Host = d.Host, PathPrefix = d.PathPrefix, ServiceId = s.Id, Port = d.Port, ComposeService = d.ComposeService, RedirectTo = d.RedirectTo, BasicAuth = d.BasicAuth, RateLimit = d.RateLimit, Nodes = [.. s.Placement.Distinct()] });
         foreach (var host in PanelHosts(settings)) routes.Add(new Route { Host = host, Panel = true, Nodes = [LocalNode] });
         return routes;
     }

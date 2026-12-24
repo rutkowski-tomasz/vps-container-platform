@@ -54,6 +54,9 @@ public sealed record Route
     public string? ComposeService { get; init; }
     public string? RedirectTo { get; init; }
     public string? BasicAuth { get; init; }
+    /// <summary>Requests one client may make per minute. 0 = no limit.</summary>
+    public int RateLimit { get; init; }
+    [JsonIgnore] public string LimitKey => field ??= Host + PathPrefix;
     /// <summary>Nodes holding replicas; the edge prefers itself and forwards to peers otherwise.</summary>
     public IReadOnlyList<string> Nodes { get; set; } = [];
     public bool Panel { get; init; }

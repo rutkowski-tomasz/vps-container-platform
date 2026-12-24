@@ -17,6 +17,7 @@ public sealed class EdgeProxy(Runtimes runtimes, Reconciler reconciler, Gate gat
     private volatile IReadOnlyDictionary<string, string> _acme = new Dictionary<string, string>();
     private readonly StaticSites _sites = new();
     private readonly AccessLog _access = new();
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, RateLimiter> _limits = new();
     private string _self = "";
 
     public CertStore Certs { get; } = new();
@@ -60,6 +61,7 @@ public sealed class EdgeProxy(Runtimes runtimes, Reconciler reconciler, Gate gat
         _self = spec.NodeId;
         _routes = new RouteTable(spec.Routes);
         _acme = spec.AcmeTokens;
+        foreach (var key in _limits.Keys) if (!spec.Routes.Any(r => r.RateLimit > 0 && r.LimitKey == key)) _limits.TryRemove(key, out _);
         Certs.Load(spec.Certs);
     }
 
@@ -85,6 +87,16 @@ public sealed class EdgeProxy(Runtimes runtimes, Reconciler reconciler, Gate gat
         }
         if (req.IsHttps) ctx.Response.Headers.StrictTransportSecurity = "max-age=31536000";
         if (route.Panel) return false;
+        // Before the password check, so that it also slows down guessing.
+        if (route.RateLimit > 0 && _limits.GetOrAdd(route.LimitKey, static _ => new RateLimiter()).Take(RateLimiter.Client(ctx.Connection.RemoteIpAddress), route.RateLimit, Environment.TickCount64) is > 0 and var wait)
+        {
+            ctx.Response.StatusCode = 429;
+            ctx.Response.Headers.RetryAfter = ((wait + 999) / 1000).ToString();
+            ctx.Response.Headers.CacheControl = "no-store";
+            _access.Add(route.ServiceId!, req.Method, path, 429, 0, false);
+            await ctx.Response.WriteAsync("Too many requests. Slow down a little.\n");
+            return true;
+        }
         if (route.BasicAuth is { } auth && !Authorised(ctx, auth))
         {
             ctx.Response.StatusCode = 401;

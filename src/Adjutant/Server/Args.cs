@@ -74,7 +74,8 @@ public sealed record ExecArgs([property: Description("Service")] string Service,
 public sealed record DomainArgs(
     [property: Description("Service")] string Service, [property: Description("Hostname")] string Host, [property: Description("Path prefix")] string Path = "/",
     [property: Description("Container port, when not the main one")] int? Port = null, [property: Description("Container inside a compose stack")] string? Container = null,
-    [property: Description("Redirect to this hostname or URL instead of serving")] string? RedirectTo = null, [property: Description("Protect with 'user:password'")] string? BasicAuth = null);
+    [property: Description("Redirect to this hostname or URL instead of serving")] string? RedirectTo = null, [property: Description("Protect with 'user:password'")] string? BasicAuth = null,
+    [property: Description("Requests one client may make per minute, for example 60 for a login page; 0 = no limit")] int? RateLimit = null);
 public sealed record ProjectArgs([property: Description("Project name")] string Name, [property: Description("What it is for")] string? Description = null);
 public sealed record DatabaseArgs([property: Description("postgres, mysql, mariadb, redis or mongodb")] string Engine, [property: Description("Name, for example db")] string Name = "db", [property: Description("Project")] string Project = "main", [property: Description("Image version tag, for example 16-alpine")] string? Version = null, [property: Description("Memory limit in MB")] int? MemoryMb = null, [property: Description("Daily backups")] bool Backup = true, [property: Description("Pin to a node")] string? Node = null, bool Wait = true);
 public sealed record TemplateSearchArgs([property: Description("Words to search for")] string? Query = null, [property: Description("Category, for example analytics")] string? Category = null, int Limit = 20);

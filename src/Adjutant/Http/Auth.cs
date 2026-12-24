@@ -12,6 +12,8 @@ public sealed class Auth
     private readonly Control _c;
     private readonly string _setupFile;
     private readonly ConcurrentDictionary<string, (int Count, DateTimeOffset Until)> _failures = new();
+    private readonly ConcurrentDictionary<string, string> _enrolling = new();
+    private readonly ConcurrentDictionary<string, long> _lastStep = new();
     private readonly string _decoy = Secrets.HashPassword(Secrets.Token());
 
     public Auth(Control c)
@@ -64,8 +66,10 @@ public sealed class Auth
     public JsonObject State(HttpContext ctx)
     {
         var who = Identify(ctx);
-        return new JsonObject { ["needsSetup"] = NeedsSetup, ["user"] = who?.Actor.Name, ["version"] = App.Version };
+        return new JsonObject { ["needsSetup"] = NeedsSetup, ["user"] = who?.Actor.Name, ["version"] = App.Version, ["twoStep"] = who is { Token: null } && Owner(who).TotpSecret is not null };
     }
+
+    private User Owner(Call who) => _c.Store.Users.All.First(u => u.Name == who.Actor.Name);
 
     public JsonObject Setup(HttpContext ctx, JsonObject body)
     {
@@ -90,15 +94,60 @@ public sealed class Auth
         // Same work for unknown names, so timing does not tell who exists.
         var ok = Secrets.VerifyPassword(body["password"]?.GetValue<string>() ?? "", user?.PasswordHash ?? _decoy);
         if (user is null || !ok) { Failed(ctx); throw new Refusal("That name and password do not match.", 401); }
+        if (user.TotpSecret is not null)
+        {
+            var code = body["code"]?.GetValue<string>().Trim() ?? "";
+            if (code.Length == 0) return new JsonObject { ["needsCode"] = true, ["message"] = "Enter the code from your authenticator app." };
+            if (!Second(user, code)) { Failed(ctx); throw new Refusal("That code is not right, or it was used already. Wait for the next one.", 401); }
+        }
         _failures.TryRemove(Client(ctx), out _);
         return Start(ctx, user);
+    }
+
+    /// <summary>A code from the app, each good for one sign-in, or one of the recovery codes, which is then spent.</summary>
+    private bool Second(User user, string code)
+    {
+        lock (_lastStep)
+        {
+            if (Totp.Match(_c.Vault.Unseal(user.TotpSecret!), code, DateTimeOffset.UtcNow, _lastStep.GetValueOrDefault(user.Id)) is { } step) { _lastStep[user.Id] = step; return true; }
+            var hash = Secrets.Sha256(code.Replace("-", "", StringComparison.Ordinal).ToLowerInvariant());
+            if (!user.RecoveryCodes.Any(c => Secrets.Same(c, hash))) return false;
+            _c.Store.Users.Edit(user.Id, u => u with { RecoveryCodes = [.. u.RecoveryCodes.Where(c => !Secrets.Same(c, hash))] });
+            _c.Say(new Actor(ActorKind.Human, user.Name), "signed in", null, $"{user.Name} signed in with a recovery code. {user.RecoveryCodes.Count - 1} left.");
+            return true;
+        }
+    }
+
+    /// <summary>Turning the second step on takes two calls: get a secret, then prove that the app knows it. Turning it off takes the password.</summary>
+    public JsonObject TwoStep(HttpContext ctx, JsonObject body)
+    {
+        if (Identify(ctx) is not { Token: null } who) throw new Refusal("Sign in first.", 401);
+        Throttle(ctx);
+        var user = Owner(who);
+        if (body["code"]?.GetValue<string>() is { Length: > 0 } code)
+        {
+            if (!_enrolling.TryGetValue(user.Id, out var fresh)) throw new Refusal("Start again: this took too long.", 409);
+            if (Totp.Match(fresh, code, DateTimeOffset.UtcNow, 0) is not { } step) { Failed(ctx); throw new Refusal("That code does not match. Check that your phone's clock is set automatically.", 403); }
+            _enrolling.TryRemove(user.Id, out _);
+            _lastStep[user.Id] = step;
+            var codes = Enumerable.Range(0, 8).Select(_ => Secrets.Token(5)).ToArray();
+            _c.Store.Users.Put(user with { TotpSecret = _c.Vault.Seal(fresh), RecoveryCodes = [.. codes.Select(Secrets.Sha256)] });
+            _c.Store.DropSessionsOf(user.Id);
+            var o = Start(ctx, user);
+            o["recoveryCodes"] = new JsonArray([.. codes.Select(c => (JsonNode?)$"{c[..5]}-{c[5..]}")]);
+            return o;
+        }
+        if (!Secrets.VerifyPassword(body["current"]?.GetValue<string>() ?? "", user.PasswordHash)) { Failed(ctx); throw new Refusal("The current password is not right.", 403); }
+        if (body["off"]?.GetValue<bool>() == true) { _c.Store.Users.Put(user with { TotpSecret = null, RecoveryCodes = [] }); return new JsonObject { ["off"] = true }; }
+        var secret = _enrolling[user.Id] = Totp.NewSecret();
+        return new JsonObject { ["secret"] = secret, ["uri"] = Totp.Uri(secret, user.Name, ctx.Request.Host.Host) };
     }
 
     public JsonObject ChangePassword(HttpContext ctx, JsonObject body)
     {
         if (Identify(ctx) is not { Token: null } who) throw new Refusal("Sign in first.", 401);
         Throttle(ctx);
-        var user = _c.Store.Users.All.First(u => u.Name == who.Actor.Name);
+        var user = Owner(who);
         if (!Secrets.VerifyPassword(body["current"]?.GetValue<string>() ?? "", user.PasswordHash)) { Failed(ctx); throw new Refusal("The current password is not right.", 403); }
         _c.Store.Users.Put(user with { PasswordHash = Secrets.HashPassword(Strong(body["password"]?.GetValue<string>())) });
         _c.Store.DropSessionsOf(user.Id);

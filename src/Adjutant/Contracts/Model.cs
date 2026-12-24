@@ -81,6 +81,8 @@ public sealed record Domain
     public string? RedirectTo { get; init; }
     /// <summary>"user:sha256" for quick protection of previews and internal tools.</summary>
     public string? BasicAuth { get; init; }
+    /// <summary>Requests one client may make per minute. 0 = no limit.</summary>
+    public int RateLimit { get; init; }
     public bool Generated { get; init; }
 }
 
@@ -273,7 +275,10 @@ public sealed record User
     public required string Name { get; init; }
     public required string PasswordHash { get; init; }
     public string Role { get; set; } = "owner";
+    /// <summary>Encrypted. Set once the owner has proved that their authenticator app knows it.</summary>
     public string? TotpSecret { get; init; }
+    /// <summary>Hashes of single-use codes for the day the phone is lost.</summary>
+    public IReadOnlyList<string> RecoveryCodes { get; init; } = [];
     public DateTimeOffset CreatedAt { get; init; }
 }
 

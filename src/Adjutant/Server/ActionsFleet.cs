@@ -125,6 +125,8 @@ public sealed partial class Actions
         Add("backup.restore", Risk.Destructive, "Overwrite a service's data with a backup. Takes a safety backup first", A.RestoreArgs, async (c, a) => { var s = c.Service(a.Service); return await _c.Restore(s, a.Backup, c.Ct); });
         Add("backup.policy", Risk.Write, "Change when backups run and how many are kept", A.BackupPolicyArgs, (c, a) => { var s = c.Service(a.Service); if (a.Schedule is not null) Cron.Parse(a.Schedule); if (s.Volumes.Count == 0 && s.Engine is null) throw new Refusal($"{s.Name} keeps no data."); var p = (s.Backup ?? new BackupPolicy()) with { Enabled = a.Enabled }; if (a.Schedule is not null) p = p with { Schedule = a.Schedule }; if (a.Keep is { } k) p = p with { Keep = Math.Clamp(k, 1, 365) }; _c.Store.Services.Edit(s.Id, x => x with { Backup = p }); return $"{s.Project}/{s.Name}: backups {(p.Enabled ? $"on schedule {p.Schedule}, keeping {p.Keep}" : "off")}."; });
 
+        Add("backup.platform", Risk.Write, "Copy the control plane's own state to object storage now. It also happens every night", A.NoArgs, async (c, _) => { await _c.SaveState(c.Ct); return "Copied. With the recovery key (sudo adj recovery-key), `adj recover` rebuilds this control plane on any server."; }, fleet: true);
+
         // ── Settings and access ─────────────────────────────────────────────
 
         Add("settings.get", Risk.Read, "Platform settings, without secrets", A.NoArgs, (c, _) => { var v = _c.SettingsView(); return new Reply(v.ToJsonString(new JsonSerializerOptions(J.Wire.Options) { WriteIndented = true }), v); }, fleet: true);
@@ -167,7 +169,7 @@ public sealed partial class Actions
             await new S3(target, a.SecretKey).List(target.Prefix + "/", c.Ct); // prove it works before saving
             var s = _c.Store.Settings;
             _c.Store.Save(s with { BackupTarget = target, Secrets = new Dictionary<string, string>(s.Secrets) { ["s3"] = _c.Vault.Seal(a.SecretKey) } });
-            return $"Backups now go to {a.Bucket} at {a.Endpoint}.";
+            return $"Backups now go to {a.Bucket} at {a.Endpoint}. Adjutant's own state goes there every night too; to be able to use it after losing this server, run `sudo adj recovery-key` now and keep what it prints somewhere else.";
         }, fleet: true);
         Add("registry.set", Risk.Destructive, "Store a container registry login", A.RegistryArgs, (c, a) => { var s = _c.Store.Settings; var l = s.Registries.Where(r => r.Host != a.Host).ToList(); if (a.Password.Length > 0) l.Add(new RegistryLogin { Host = a.Host, Username = a.Username, Password = _c.Vault.Seal(a.Password) }); _c.Store.Save(s with { Registries = l }); _c.Planner.Push(); return a.Password.Length > 0 ? $"Stored the login for {a.Host}." : $"Removed the login for {a.Host}."; }, fleet: true);
         Add("channel.add", Risk.Destructive, "Send alerts to Discord, Slack, Telegram, ntfy or a webhook. Sends a test message", A.ChannelArgs, async (c, a) =>
