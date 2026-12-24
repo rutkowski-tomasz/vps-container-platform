@@ -179,9 +179,10 @@ public sealed partial class Actions
             return new Reply($"Backups now go to {a.Bucket} at {a.Endpoint}. Adjutant's own state goes there every night too; to be able to use it after losing this server, run `sudo adj recovery-key` now and keep what it prints somewhere else.", null, $"Backups now go to {a.Bucket}.");
         }, fleet: true);
         Add("registry.set", Risk.Destructive, "Store a container registry login", A.RegistryArgs, (c, a) => { var s = _c.Store.Settings; var l = s.Registries.Where(r => r.Host != a.Host).ToList(); if (a.Password.Length > 0) l.Add(new RegistryLogin { Host = a.Host, Username = a.Username, Password = _c.Vault.Seal(a.Password) }); _c.Store.Save(s with { Registries = l }); _c.Planner.Push(); return a.Password.Length > 0 ? $"Stored the login for {a.Host}." : $"Removed the login for {a.Host}."; }, fleet: true);
-        Add("channel.add", Risk.Destructive, "Send alerts to Discord, Slack, Telegram, ntfy or a webhook. Sends a test message", A.ChannelArgs, async (c, a) =>
+        Add("channel.add", Risk.Destructive, "Send alerts by email or to Discord, Slack, Telegram, ntfy or a webhook. Sends a test message", A.ChannelArgs, async (c, a) =>
         {
-            if (a.Type is not ("discord" or "slack" or "telegram" or "ntfy" or "webhook")) throw new Refusal("The type is discord, slack, telegram, ntfy or webhook.");
+            if (a.Type is not ("email" or "discord" or "slack" or "telegram" or "ntfy" or "webhook")) throw new Refusal("The type is email, discord, slack, telegram, ntfy or webhook.");
+            if (a.Type == "email") MailRoute.Parse(a.Target);
             if (a.Type == "telegram" && Assist.Telegram.IsBotToken(a.Target.Trim()))
             {
                 // Whoever holds that phone commands the fleet, so an agent cannot hand this out, whatever its token may do.

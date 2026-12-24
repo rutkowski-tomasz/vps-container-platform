@@ -46,7 +46,6 @@ Dokploy v0.31.13 (`13b2c14`) and Coolify (`28de2d2`). Paths are relative to each
 | Git hosts | GitHub App, GitLab, Gitea, Bitbucket, Azure DevOps | GitHub App, GitLab | any host over https with a token, plus signed webhooks |
 | Docker Swarm | yes | yes | no, it schedules by itself |
 | More managed databases | libSQL | ClickHouse, KeyDB, Dragonfly, SQLite | the five common ones; others come from the catalogue, and are backed up as files |
-| Alerts by email | yes | yes | no: Discord, Slack, Telegram, ntfy, webhook |
 | Years in production | yes | yes | no |
 
 ## Coolify template format, as implemented by our importer

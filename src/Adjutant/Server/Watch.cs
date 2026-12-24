@@ -99,7 +99,7 @@ public sealed class Watch
     }
 }
 
-/// <summary>Discord, Slack, Telegram, ntfy or a plain JSON webhook.</summary>
+/// <summary>Email, Discord, Slack, Telegram, ntfy or a plain JSON webhook.</summary>
 public sealed class Notifier(Store store, Vault vault)
 {
     private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(15) };
@@ -119,6 +119,13 @@ public sealed class Notifier(Store store, Vault vault)
         try
         {
             var target = vault.Unseal(c.Target);
+            if (c.Type == "email")
+            {
+                using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+                var room = store.Settings.PanelHost is { Length: > 0 } host ? $"https://{host}" : "";
+                await Mail.Send(MailRoute.Parse(target), title, string.Join("\n\n", new[] { body.Length > 0 ? body : title, room }.Where(x => x.Length > 0)), limit.Token);
+                return null;
+            }
             HttpRequestMessage req;
             JsonObject payload;
             switch (c.Type)
@@ -146,6 +153,11 @@ public sealed class Notifier(Store store, Vault vault)
                 return res.IsSuccessStatusCode ? null : $"The {c.Type} endpoint answered {(int)res.StatusCode}.";
             }
         }
-        catch (Exception e) { Log.Warn("notify", $"{c.Type}: {e.Message}"); return e.Message; }
+        catch (Exception e)
+        {
+            var why = e is OperationCanceledException ? "It did not answer in time." : e.Message;
+            Log.Warn("notify", $"{c.Type}: {why}");
+            return why;
+        }
     }
 }

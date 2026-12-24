@@ -194,16 +194,36 @@ test("alerts reach every kind of channel, once when it breaks and once when it h
   const got: { path: string; body: any; title: string | null }[] = [];
   const sink = Bun.serve({ port: 0, async fetch(q) { const text = await q.text(); let body: any = text; try { body = JSON.parse(text); } catch {} got.push({ path: new URL(q.url).pathname, body, title: q.headers.get("title") }); return new Response(new URL(q.url).pathname === "/broken" ? "no" : "ok", { status: new URL(q.url).pathname === "/broken" ? 500 : 200 }); } });
   const at = (p: string) => got.filter(g => g.path === p);
+  // The least a mail server can say. Without encryption it is only talked to on this machine.
+  const letters: string[] = [], smtp = Bun.listen<{ text: string; mail: boolean }>({ hostname: "127.0.0.1", port: 0, socket: {
+    open(s) { s.data = { text: "", mail: false }; s.write("220 hello\r\n"); },
+    data(s, d) {
+      s.data.text += d.toString();
+      for (;;) {
+        const end = s.data.mail ? "\r\n.\r\n" : "\r\n", i = s.data.text.indexOf(end); if (i < 0) return;
+        const said = s.data.text.slice(0, i); s.data.text = s.data.text.slice(i + end.length);
+        if (s.data.mail) { letters.push(said); s.data.mail = false; s.write("250 queued\r\n"); }
+        else if (said === "DATA") { s.data.mail = true; s.write("354 go on\r\n"); }
+        else s.write(said === "QUIT" ? "221 bye\r\n" : "250 ok\r\n");
+      }
+    } } });
+  const words = (b64: string) => Buffer.from(b64, "base64").toString();
+  const letter = (i: number) => { const [head, body] = letters.at(i)!.split("\r\n\r\n"); return { title: [...head.matchAll(/=\?utf-8\?B\?(.*?)\?=/g)].map(m => words(m[1])).join(""), body: words(body) }; };
   try {
     await expect(call("channel.add", { type: "webhook", target: `http://127.0.0.1:${sink.port}/broken` })).rejects.toThrow(/answered 500/);
     for (const type of ["discord", "slack", "ntfy", "webhook"]) await call("channel.add", { type, target: `http://127.0.0.1:${sink.port}/${type}` });
     expect(at("/webhook")[0].body.title).toBe("Adjutant is connected");
+    await call("channel.add", { type: "email", target: `smtp://127.0.0.1:${smtp.port}?from=alerts@example.com&to=me@example.com` });
+    expect(letter(0).body).toStartWith("Alerts will arrive here.");
+    await expect(call("channel.add", { type: "email", target: "smtp://127.0.0.1:1?from=alerts@example.com&to=me@example.com" })).rejects.toThrow(/cannot be reached/);
     got.length = 0;
     await call("service.create", { name: "alarm", project: "cli", image: "traefik/whoami", port: 80, domain: "none" });
     await call("service.deploy", { service: "cli/alarm", image: "traefik/whoami:no-such-tag" }).catch(() => {});
     await until("the alert", async () => at("/webhook").length > 0);
     expect(at("/webhook")[0].body).toMatchObject({ severity: "warning", resolved: false });
     expect(at("/webhook")[0].body.title).toMatch(/cli\/alarm failed/);
+    await until("the email", async () => letters.length > 1);
+    expect(letter(1).title).toMatch(/cli\/alarm failed/);
     expect(at("/slack")[0].body.text).toContain("cli/alarm failed");
     expect(at("/discord")[0].body.embeds[0].title).toContain("cli/alarm failed");
     expect(at("/ntfy")[0].title).toContain("cli/alarm failed");
@@ -213,6 +233,7 @@ test("alerts reach every kind of channel, once when it breaks and once when it h
     expect(JSON.stringify((await call("settings.get")).data)).not.toContain(`:${sink.port}/slack`);
   } finally {
     sink.stop(true);
+    smtp.stop(true);
     for (const c of (await call("settings.get")).data.channels) await call("channel.remove", { id: c.id });
     await drop("cli/alarm");
   }
