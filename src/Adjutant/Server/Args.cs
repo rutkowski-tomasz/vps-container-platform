@@ -104,7 +104,8 @@ public sealed record SettingsArgs
     [Description("Refuse to order servers beyond this monthly total")] public decimal? MonthlyBudget { get; init; }
     [Description("How the assistant addresses you")] public string? OwnerName { get; init; }
     [Description("Let the assistant use Claude for requests the built-in grammar does not understand")] public bool? LlmEnabled { get; init; }
-    public string? LlmModel { get; init; }
+    [Description("Model id")] public string? LlmModel { get; init; }
+    [Description("Address of the Messages API, when a gateway stands in between. Empty goes back to Anthropic")] public string? LlmEndpoint { get; init; }
     public long? LlmMonthlyTokenCap { get; init; }
     public bool? Autoscale { get; init; }
     public int? AutoscaleMin { get; init; }

@@ -141,7 +141,7 @@ public sealed partial class Actions
             {
                 BaseDomain = a.BaseDomain is null ? s.BaseDomain : Clean(a.BaseDomain), PanelHost = a.PanelHost is null ? s.PanelHost : Clean(a.PanelHost), AcmeEmail = a.AcmeEmail ?? s.AcmeEmail, AcmeEnabled = a.AcmeEnabled ?? s.AcmeEnabled, AcmeDirectory = a.AcmeDirectory ?? s.AcmeDirectory,
                 MonthlyBudget = a.MonthlyBudget ?? s.MonthlyBudget, OwnerName = a.OwnerName ?? s.OwnerName, DnsZoneId = a.DnsZoneId is null ? s.DnsZoneId : a.DnsZoneId.Length == 0 ? null : a.DnsZoneId,
-                Assistant = s.Assistant with { LlmEnabled = a.LlmEnabled ?? s.Assistant.LlmEnabled, Model = a.LlmModel ?? s.Assistant.Model, MonthlyTokenCap = a.LlmMonthlyTokenCap ?? s.Assistant.MonthlyTokenCap },
+                Assistant = s.Assistant with { LlmEnabled = a.LlmEnabled ?? s.Assistant.LlmEnabled, Model = a.LlmModel is { Length: > 0 } model ? model.Trim() : s.Assistant.Model, Endpoint = a.LlmEndpoint is null ? s.Assistant.Endpoint : ModelApi(a.LlmEndpoint), MonthlyTokenCap = a.LlmMonthlyTokenCap ?? s.Assistant.MonthlyTokenCap },
                 Autoscale = s.Autoscale with { Enabled = a.Autoscale ?? s.Autoscale.Enabled, MinNodes = a.AutoscaleMin ?? s.Autoscale.MinNodes, MaxNodes = a.AutoscaleMax ?? s.Autoscale.MaxNodes, ServerType = a.AutoscaleType ?? s.Autoscale.ServerType, Region = a.AutoscaleRegion ?? s.Autoscale.Region },
             });
             _c.DomainsChanged();
@@ -195,6 +195,12 @@ public sealed partial class Actions
         Add("token.list", Risk.Read, "Access tokens and when they were last used", A.NoArgs, (c, _) => { var l = _c.Store.Tokens.All.OrderByDescending(t => t.LastUsed ?? t.CreatedAt).ToList(); return new Reply(Text.Table(["id", "name", "scope", "project", "last used"], l.Select(t => new[] { t.Id, t.Name, Text.Enum(t.Scope) + (t.AskAbove ? ", asks above" : ""), t.Project ?? "all", t.LastUsed is { } u ? Text.Ago(u) : "never" })), J.Array(l.Select(t => t with { Hash = "" }), J.Wire.ApiToken)); }, fleet: true);
         Add("token.revoke", Risk.Destructive, "Revoke an access token immediately", A.IdArgs, (c, a) => _c.Store.Tokens.Remove(a.Id) ? "Revoked a token." : throw new Refusal("No such token.", 404), fleet: true);
     }
+
+    /// <summary>The key travels there with every question, so only encrypted or on this machine.</summary>
+    private static string ModelApi(string s) =>
+        s.Trim() is not { Length: > 0 } at ? new AssistantSettings().Endpoint
+        : Uri.TryCreate(at, UriKind.Absolute, out var u) && (u.Scheme == "https" || u.Scheme == "http" && u.IsLoopback) ? at.TrimEnd('/')
+        : throw new Refusal("The address of the model API must start with https://.");
 
     private async Task<Reply> Stack(Call c, string rawName, string rawProject, string yaml, int? port, Dictionary<string, string?>? env, string? domain, string? template, bool wait)
     {
