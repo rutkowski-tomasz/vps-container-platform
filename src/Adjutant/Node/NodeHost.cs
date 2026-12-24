@@ -135,7 +135,24 @@ public sealed class NodeHost : IAsyncDisposable
             var frame = _sampler.Sample();
             Out?.Invoke(frame);
             await Reconciler.SleepIdle(ct);
+            Trim();
         }
+    }
+
+    private long _allocated, _trimmedAt;
+
+    /// <summary>
+    /// The collector only runs when something is allocated, so after a busy spell its memory would stay taken for hours.
+    /// Once it is quiet, one full collection gives it back to the services on this server.
+    /// </summary>
+    private void Trim()
+    {
+        var total = GC.GetTotalAllocatedBytes();
+        var quiet = total - _allocated < 4 << 20;
+        _allocated = total;
+        if (!quiet || total - _trimmedAt < 24 << 20) return;
+        GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+        _trimmedAt = GC.GetTotalAllocatedBytes();
     }
 
     private async Task HousekeepLoop(CancellationToken ct)
@@ -169,7 +186,6 @@ public sealed class NodeHost : IAsyncDisposable
             case StreamData d: if (_streams.TryGetValue(d.Stream, out var st) && st.Shell is { } duplex) _ = duplex.Stream.WriteAsync(d.Binary ? Convert.FromBase64String(d.Data) : Encoding.UTF8.GetBytes(d.Data)).AsTask(); break;
             case StreamEnd e: if (_streams.TryRemove(e.Stream, out var gone)) gone.Cts.Cancel(); break;
             case RunTask t: _ = Task.Run(() => Execute(t)); break;
-            case Upgrade u: _ = Task.Run(() => SelfUpgrade(u)); break;
         }
     }
 
@@ -409,12 +425,6 @@ public sealed class NodeHost : IAsyncDisposable
         // The answer has to be on its way before this process ends.
         _ = Task.Delay(500, CancellationToken.None).ContinueWith(_ => Quit(), TaskScheduler.Default);
         return new TaskDone(t.TaskId, true, "The new version is in place.", 0);
-    }
-
-    private async Task SelfUpgrade(Upgrade u)
-    {
-        try { await Replace(u.Url, u.Sha256, _stop.Token); Quit(); }
-        catch (Exception e) { Log.Error("node", "upgrade failed, staying on the current version", e); }
     }
 
     private async Task Replace(string blob, string sha256, CancellationToken ct)

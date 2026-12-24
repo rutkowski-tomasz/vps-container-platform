@@ -106,7 +106,6 @@ public sealed record WorkloadStatus
 [JsonDerivedType(typeof(OpenLogs), "logs")]
 [JsonDerivedType(typeof(OpenShell), "shell")]
 [JsonDerivedType(typeof(RunTask), "task")]
-[JsonDerivedType(typeof(Upgrade), "upgrade")]
 [JsonDerivedType(typeof(ShellResize), "resize")]
 public abstract record LinkMessage;
 
@@ -150,7 +149,6 @@ public sealed record CancelBuild(string DeploymentId) : LinkMessage;
 public sealed record OpenLogs(string Stream, string ServiceId, int Tail, bool Follow, string? Since = null, string? Grep = null) : LinkMessage;
 public sealed record OpenShell(string Stream, string ServiceId, string? ComposeService, int Cols, int Rows) : LinkMessage;
 public sealed record ShellResize(string Stream, int Cols, int Rows) : LinkMessage;
-public sealed record Upgrade(string Url, string Sha256) : LinkMessage;
 
 /// <summary>One-shot work: exec, backup, restore, prune, restart.</summary>
 public sealed record RunTask : LinkMessage
