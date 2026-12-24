@@ -6,6 +6,7 @@ import { app, call, DATA, edge, root, sh, until, URL_ } from "./lib";
 const T = 180_000;
 const tmp = `${process.env.TMPDIR ?? "/tmp"}/adj-platform-${crypto.randomUUID()}`;
 const drop = (service: string) => call("service.delete", { service, deleteData: true }).catch(() => {});
+const secure = (host: string, path = "/") => sh("curl", "-skf", "--noproxy", "*", "--resolve", `${host}:8443:127.0.0.1`, `https://${host}:8443${path}`).out;
 const stacks = ["memos", "cyberchef", "vaultwarden", "umami"];
 
 beforeAll(async () => { sh("mkdir", "-p", tmp); await Promise.all([...stacks.map(s => drop("tpl/" + s)), drop("cli/site"), drop("cli/web"), drop("s3/db"), drop("tls/web")]); }, T);
@@ -20,7 +21,8 @@ test.concurrent.each([["memos", "/", /Memos/i], ["cyberchef", "/", /CyberChef/],
   const r = await call("template.deploy", { template: id, project: "tpl" });
   expect(r.text).toContain("live");
   const s = (await call("service.get", { service: "tpl/" + id })).data;
-  const page = await until(`${id} to answer`, async () => { const q = await edge(s.domains[0].host, path); return q.status === 200 && q.text(); }, 60);
+  const host: string = s.domains[0].host; // with a certificate from an earlier run it answers on HTTPS
+  const page = await until(`${id} to answer`, async () => { const q = await edge(host, path); return q.status === 200 ? q.text() : q.status === 308 && secure(host, path); }, 60);
   expect(page).toMatch(body);
 }, T);
 
@@ -117,8 +119,7 @@ test("a public hostname gets a certificate from an ACME CA by itself", async () 
   const plain = await until("the redirect", async () => { const r = await edge("tls.example.test", "/a?b=1"); return r.status >= 300 && r.status < 400 && r; });
   expect(plain.headers.get("location")).toContain("https://tls.example.test");
   expect(plain.headers.get("location")).toEndWith("/a?b=1");
-  const body = sh("curl", "-sk", "--noproxy", "*", "--resolve", "tls.example.test:8443:127.0.0.1", "https://tls.example.test:8443/").out;
-  expect(body).toContain("X-Forwarded-Proto: https");
+  expect(secure("tls.example.test")).toContain("X-Forwarded-Proto: https");
 }, T);
 afterAll(() => call("settings.update", { acmeEnabled: false }));
 
