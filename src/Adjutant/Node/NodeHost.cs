@@ -105,7 +105,7 @@ public sealed class NodeHost : IAsyncDisposable
         {
             Hostname = Environment.MachineName, Os = info.OperatingSystem, Arch = RuntimeInformation.OSArchitecture == Architecture.Arm64 ? "arm64" : "x64", Kernel = info.KernelVersion,
             Docker = info.ServerVersion, Version = App.Version, Cpus = Environment.ProcessorCount, MemoryMb = info.MemTotal / 1048576, DiskGb = disk.TotalSize >> 30,
-            PublicIp = _ports.PublicIp ?? await OutboundIp(ct), LinkFingerprint = Gate.Fingerprint, LinkPort = _ports.Link, HttpPort = _ports.Http, HttpsPort = _ports.Https,
+            PublicIp = _ports.PublicIp ?? await OutboundIp(ct), IpGiven = _ports.PublicIp is not null, LinkFingerprint = Gate.Fingerprint, LinkPort = _ports.Link, HttpPort = _ports.Http, HttpsPort = _ports.Https,
         };
     }
 
@@ -155,7 +155,7 @@ public sealed class NodeHost : IAsyncDisposable
     {
         switch (m)
         {
-            case Desired d: Reconciler.Accept(d.Spec); Apply(d.Spec); break;
+            case Desired d: if (Reconciler.Accept(d.Spec)) Apply(Reconciler.Spec); break;
             case Cadence c:
                 if (c.Seconds == _cadence) break;
                 _cadence = Math.Clamp(c.Seconds, 1, 300);
@@ -282,6 +282,7 @@ public sealed class NodeHost : IAsyncDisposable
                 "prune" => await PruneNow(t, cts.Token),
                 "purge" => await Purge(t, cts.Token),
                 "export" => await _builder.ExportImage(t.Command!, t.Blob!, cts.Token) is { } err ? new TaskDone(t.TaskId, false, err, 1) : new TaskDone(t.TaskId, true, "", 0),
+                "upgrade" => await Upgrade(t, cts.Token),
                 "wake" => new TaskDone(t.TaskId, await Runtimes.For(t.ServiceId!).Wake(Reconciler.Wake), "", 0),
                 _ => new TaskDone(t.TaskId, false, $"This node does not know the task '{t.Kind}'. It may need an upgrade.", 1),
             };
@@ -330,7 +331,7 @@ public sealed class NodeHost : IAsyncDisposable
         var stack = Path.Combine(_dataDir, "stacks", t.ServiceId!);
         if (Directory.Exists(stack))
         {
-            await Proc.Run("docker", ["compose", "-p", "adj-" + t.ServiceId!.Replace('_', '-'), "-f", "compose.json", "down", "--volumes", "--remove-orphans"], TimeSpan.FromMinutes(3), stack, ct: ct);
+            await Proc.Run("docker", ["compose", "-p", "adj-" + t.ServiceId!.Replace('_', '-'), "-f", "compose.json", "down", "--volumes", "--remove-orphans"], TimeSpan.FromMinutes(3), stack, Reconciler.Bare, ct: ct);
             Files.DeleteTree(stack);
         }
         return new TaskDone(t.TaskId, true, "Removed.", 0);
@@ -402,24 +403,37 @@ public sealed class NodeHost : IAsyncDisposable
 
     // ── Self-upgrade ────────────────────────────────────────────────────────
 
+    private async Task<TaskDone> Upgrade(RunTask t, CancellationToken ct)
+    {
+        await Replace(t.Blob!, t.Command!, ct);
+        // The answer has to be on its way before this process ends.
+        _ = Task.Delay(500, CancellationToken.None).ContinueWith(_ => Quit(), TaskScheduler.Default);
+        return new TaskDone(t.TaskId, true, "The new version is in place.", 0);
+    }
+
     private async Task SelfUpgrade(Upgrade u)
+    {
+        try { await Replace(u.Url, u.Sha256, _stop.Token); Quit(); }
+        catch (Exception e) { Log.Error("node", "upgrade failed, staying on the current version", e); }
+    }
+
+    private async Task Replace(string blob, string sha256, CancellationToken ct)
     {
         var target = Environment.ProcessPath!;
         var tmp = target + ".new";
         try
         {
-            await _blobs.Fetch(u.Url, tmp, _stop.Token);
+            await _blobs.Fetch(blob, tmp, ct);
             await using (var f = File.OpenRead(tmp))
-                if (!Secrets.Same(Convert.ToHexStringLower(await SHA256.HashDataAsync(f)), u.Sha256)) throw new InvalidDataException("checksum does not match");
+                if (!Secrets.Same(Convert.ToHexStringLower(await SHA256.HashDataAsync(f, ct)), sha256)) throw new InvalidDataException("checksum does not match");
             File.SetUnixFileMode(tmp, (UnixFileMode)Convert.ToInt32("755", 8));
             var check = await Proc.Run(tmp, ["version"], TimeSpan.FromSeconds(10));
             if (!check.Ok) throw new InvalidDataException("the new binary does not run on this machine");
             File.Copy(target, target + ".old", true);
             File.Move(tmp, target, true);
             Log.Info("node", "upgraded, restarting. systemd holds the ports meanwhile, so connections queue instead of failing");
-            Quit();
         }
-        catch (Exception e) { Log.Error("node", "upgrade failed, staying on the current version", e); File.Delete(tmp); }
+        finally { File.Delete(tmp); }
     }
 
     public async ValueTask DisposeAsync()

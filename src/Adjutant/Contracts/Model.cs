@@ -198,6 +198,8 @@ public sealed record NodeFacts
     public long MemoryMb { get; init; }
     public long DiskGb { get; init; }
     public string PublicIp { get; set; } = "";
+    /// <summary>Somebody set this address by hand, so nobody should guess a better one.</summary>
+    public bool IpGiven { get; set; }
     /// <summary>SHA-256 of the node's link certificate; peers pin it.</summary>
     public string LinkFingerprint { get; set; } = "";
     public int LinkPort { get; init; }

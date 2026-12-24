@@ -11,11 +11,11 @@ public sealed partial class Actions
 
         Add("incident.list", Risk.Read, "Open problems", A.IncidentArgs, (c, a) =>
         {
-            var l = _c.Store.Incidents.All.Where(i => a.All || i.ResolvedAt is null).OrderByDescending(i => i.OpenedAt).Take(50).ToList();
+            var l = _c.Store.Incidents.All.Where(i => c.Sees(i) && (a.All || i.ResolvedAt is null)).OrderByDescending(i => i.OpenedAt).Take(50).ToList();
             return new Reply(l.Count == 0 ? "No open incidents." : string.Join("\n", l.Select(i => $"{i.Id}  {Text.Enum(i.Severity)}  {Text.Ago(i.OpenedAt)}{(i.ResolvedAt is null ? "" : " (resolved)")}  {i.Title}. {i.Detail}")), J.Array(l, J.Wire.Incident));
         });
-        Add("incident.acknowledge", Risk.Write, "Mark a problem as seen, so it stops asking for attention", A.IdArgs, (c, a) => { var i = _c.Store.Incidents.Edit(a.Id, x => x with { Acknowledged = true }) ?? throw new Refusal("No such incident.", 404); return $"Acknowledged: {i.Title}."; });
-        Add("incident.resolve", Risk.Write, "Close a problem", A.IdArgs, (c, a) => { var i = _c.Store.Incidents.Get(a.Id); _c.Watch.Resolve(a.Id); return $"Resolved: {i.Title}."; });
+        Add("incident.acknowledge", Risk.Write, "Mark a problem as seen, so it stops asking for attention", A.IdArgs, (c, a) => { var i = c.Incident(a.Id); _c.Store.Incidents.Edit(a.Id, x => x with { Acknowledged = true }); return $"Acknowledged: {i.Title}."; });
+        Add("incident.resolve", Risk.Write, "Close a problem", A.IdArgs, (c, a) => { var i = c.Incident(a.Id); _c.Watch.Resolve(a.Id); return $"Resolved: {i.Title}."; });
 
         Add("approval.list", Risk.Read, "Actions agents are waiting for a human to allow", A.NoArgs, (c, _) => { var l = _c.Store.Approvals.All.Where(x => x.Status == ApprovalStatus.Pending && (c.Actor.Kind == ActorKind.Human || x.By.TokenId == c.Token?.Id)).OrderBy(x => x.CreatedAt).ToList(); return new Reply(l.Count == 0 ? "Nothing is waiting." : string.Join("\n", l.Select(x => $"{x.Id}  {x.By.Name}, {Text.Ago(x.CreatedAt)}: {x.Summary}")), J.Array(l, J.Wire.Approval)); });
         Add("approval.get", Risk.Read, "The decision on an approval request, and the result if it ran", A.IdArgs, (c, a) => { var x = _c.Store.Approvals.Get(a.Id); if (c.Actor.Kind != ActorKind.Human && x.By.TokenId != c.Token?.Id) throw new Refusal("That request belongs to another token.", 403); return new Reply(x.Status == ApprovalStatus.Pending ? "Still waiting for a human." : $"{Text.Enum(x.Status)}{(x.DecidedBy is null ? "" : $" by {x.DecidedBy}")}.{(x.Result is null ? "" : "\n" + _c.Actions.ResultFor(x, c.Token?.Id))}", J.Node(x with { Result = _c.Actions.ResultFor(x, c.Token?.Id) }, J.Wire.Approval)); });
@@ -53,4 +53,19 @@ public sealed partial class Actions
         Add("ask", Risk.Read, "Say what you want in plain words. Simple requests are understood without a model", A.AskArgs, async (c, a) => { var r = await _c.Assistant.Ask(c, a.Text, a.Conversation); return new Reply(r.Speech, r.ToJson()); });
         Add("briefing", Risk.Read, "What happened since you last looked, in a few sentences", A.NoArgs, (c, _) => { var b = _c.Briefing.Compose(c); return new Reply(b, new JsonObject { ["text"] = b }); });
     }
+}
+
+/// <summary>What a token that is limited to one project gets to see of things that belong to the whole fleet.</summary>
+internal static class Sight
+{
+    public static bool Sees(this Call c, Incident i) => c.Token?.Project is not { } p || c.C.Store.Services.Find(i.Subject)?.Project == p;
+
+    public static Incident Incident(this Call c, string id) => c.C.Store.Incidents.Find(id) is { } i && c.Sees(i) ? i : throw new Refusal("No such incident.", 404);
+
+    public static bool Sees(this Call c, Deployment d) => c.Token?.Project is not { } p || c.C.Store.Services.Find(d.ServiceId)?.Project == p;
+
+    /// <summary>Subjects read "project/name". What cannot be told apart stays hidden.</summary>
+    public static bool Sees(this Call c, Activity a) => c.Token?.Project is not { } p || a.Subject?.StartsWith(p + "/", StringComparison.Ordinal) == true;
+
+    public static bool SeesFleet(this Call c) => c.Token?.Project is null;
 }

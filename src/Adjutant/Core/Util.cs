@@ -53,6 +53,51 @@ public static class Files
         return full;
     }
 
+    /// <summary>
+    /// Where a path really ends once every link on the way is followed, whether or not it exists. Path.GetFullPath
+    /// only edits text: "a/link/.." is not "a" when the link points elsewhere.
+    /// </summary>
+    public static string Real(string path)
+    {
+        var rest = new Stack<string>((Path.IsPathRooted(path) ? path : Path.Combine(Environment.CurrentDirectory, path)).Split('/').Reverse());
+        var at = "/";
+        for (var links = 0; rest.TryPop(out var name);)
+        {
+            if (name is "" or ".") continue;
+            if (name == "..") { at = Path.GetDirectoryName(at) ?? "/"; continue; }
+            var next = Path.Combine(at, name);
+            if (new FileInfo(next).LinkTarget is not { } target) { at = next; continue; }
+            if (++links > 40) throw new Refusal($"'{path}' is a circle of links.");
+            if (target.StartsWith('/')) at = "/";
+            foreach (var x in target.Split('/').Reverse()) rest.Push(x);
+        }
+        return at;
+    }
+
+    private static bool Inside(string realRoot, string realPath) => realPath == realRoot || realPath.StartsWith(realRoot.TrimEnd('/') + "/", StringComparison.Ordinal);
+
+    /// <summary>Like Under, for folders whose content somebody else wrote: links may not lead out either.</summary>
+    public static string Within(string root, string relative)
+    {
+        var path = Under(root, relative);
+        return Inside(Real(root), Real(path)) ? path : throw new Refusal($"'{relative}' is a link that leads out of its folder.");
+    }
+
+    /// <summary>Deletes links that lead out of the folder. Returns how many there were.</summary>
+    public static int CutLinks(string root)
+    {
+        var real = Real(root);
+        var cut = 0;
+        var todo = new Stack<string>([real]);
+        while (todo.TryPop(out var dir))
+            foreach (var e in new DirectoryInfo(dir).EnumerateFileSystemInfos())
+            {
+                if (e.LinkTarget is null) { if (e is DirectoryInfo) todo.Push(e.FullName); }
+                else if (!Inside(real, Real(e.FullName))) { File.Delete(e.FullName); cut++; }
+            }
+        return cut;
+    }
+
     public static void DeleteTree(string path)
     {
         try { if (Directory.Exists(path)) Directory.Delete(path, true); }
@@ -129,7 +174,7 @@ public static class Proc
         cts.CancelAfter(timeout ?? TimeSpan.FromMinutes(2));
         var psi = new ProcessStartInfo(file) { RedirectStandardOutput = true, RedirectStandardError = true, RedirectStandardInput = true, UseShellExecute = false, WorkingDirectory = cwd ?? "" };
         foreach (var a in args) psi.ArgumentList.Add(a);
-        if (env is not null) foreach (var (k, v) in env) psi.Environment[k] = v;
+        if (env is not null) foreach (var (k, v) in env) if (v.Length > 0) psi.Environment[k] = v; else psi.Environment.Remove(k);
         using var p = new Process { StartInfo = psi };
         var so = new StringBuilder();
         var se = new StringBuilder();

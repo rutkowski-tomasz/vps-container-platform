@@ -216,7 +216,7 @@ public sealed partial class Actions
         if (domain is { Length: > 0 } && domains.Count > 0)
         {
             // The generated hostname is baked into URL variables too, so swap it everywhere.
-            var (from, to) = (domains[0].Host, CleanHost(domain));
+            var (from, to) = (domains[0].Host, Claim(c, CleanHost(domain), "/", existing?.Id));
             domains = [.. domains.Select(d => d.Host == from ? d with { Host = to, Generated = false } : d)];
             values = [.. values.Select(e => e.Secret ? e : e with { Value = e.Value.Replace(from, to) })];
         }

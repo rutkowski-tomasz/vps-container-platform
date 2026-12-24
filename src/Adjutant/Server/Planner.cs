@@ -21,8 +21,14 @@ public sealed partial class Planner(Store store, Vault vault, Hub hub)
 
     public void Forget(string node) { lock (_gate) _sent.Remove(node); }
 
+    /// <summary>A service that cannot be described has the reason here, and null once it can be again.</summary>
+    public event Action<Service, string?>? Unclear;
+    private readonly ConcurrentDictionary<string, string> _unclear = new();
+
     public void PushNow()
     {
+        var before = _unclear.ToDictionary();
+        _unclear.Clear();
         lock (_gate)
         {
             foreach (var node in hub.ConnectedNodes)
@@ -38,25 +44,37 @@ public sealed partial class Planner(Store store, Vault vault, Hub hub)
                 catch (Exception e) { Log.Error("planner", $"no spec for {node}", e); }
             }
         }
+        foreach (var id in before.Keys.Union(_unclear.Keys).ToList())
+            if (before.GetValueOrDefault(id) != _unclear.GetValueOrDefault(id) && store.Services.Find(id) is { } s) Unclear?.Invoke(s, _unclear.GetValueOrDefault(id));
     }
+
+    /// <summary>Finds out before a release starts whether nodes could be told about it at all.</summary>
+    public void Check(Service s, Deployment dep, IReadOnlyList<string> nodes) { foreach (var n in nodes.Distinct()) Render(s, dep, n, 1, []); }
 
     public NodeSpec SpecFor(string nodeId)
     {
         var settings = store.Settings;
         var gates = new Dictionary<int, TcpGate>();
         var workloads = new List<Workload>();
+        var keep = new List<string>();
         foreach (var s in store.Services.All.OrderBy(s => s.Id, StringComparer.Ordinal))
         {
             var stay = s.Leaving.FirstOrDefault(l => l.Node == nodeId);
             var replicas = stay?.Replicas ?? s.Placement.Count(n => n == nodeId);
             if (replicas == 0 || (stay?.Deployment ?? s.ActiveDeployment) is not { } release || store.Deployments.Find(release) is not { } dep) continue;
-            workloads.Add(Render(s, dep, nodeId, replicas, gates));
+            try { workloads.Add(Render(s, dep, nodeId, replicas, gates)); }
+            catch (Exception e)
+            {
+                // One bad service must not hold up the news about all others, and leaving it out would remove it.
+                keep.Add(s.Id);
+                if (_unclear.TryAdd(s.Id, e.Message)) Log.Error("planner", $"{s.Project}/{s.Name} cannot be described, so nodes keep what they have", e);
+            }
         }
         // Databases stay reachable for people on this node's tooling even when nobody references them yet.
         return new NodeSpec
         {
             NodeId = nodeId,
-            Workloads = workloads,
+            Workloads = workloads, Keep = keep,
             Routes = Routes(settings),
             Peers = [.. store.Nodes.All.Where(n => n.Id != nodeId && n.Facts.LinkFingerprint.Length > 0 && n.Facts.LinkPort > 0).OrderBy(n => n.Id, StringComparer.Ordinal).Select(n => new Peer(n.Id, n.Ip, n.Facts.LinkPort, n.Facts.LinkFingerprint))],
             Gates = [.. gates.Values.OrderBy(g => g.ListenPort)],
@@ -178,6 +196,10 @@ public sealed partial class Planner(Store store, Vault vault, Hub hub)
 
     [GeneratedRegex(@"\$\{\{\s*(?:([a-z0-9-]+)/)?([a-z0-9-]+)\.([A-Za-z_][A-Za-z0-9_]*)\s*\}\}")]
     private static partial Regex Reference();
+
+    /// <summary>The projects a value refers to; null stands for "my own".</summary>
+    public static IEnumerable<string?> Mentions(string value) => Reference().Matches(value).Select(m => m.Groups[1].Success ? m.Groups[1].Value : null);
+
 
     /// <summary>
     /// ${{db.URL}}, ${{api.HOST}}, ${{shop/api.PORT}}, ${{db.POSTGRES_USER}}. Resolved per node: neighbours

@@ -36,7 +36,7 @@ public class AssistantTests : IAsyncLifetime
 
     public ValueTask DisposeAsync() => _f.DisposeAsync();
 
-    private Task<Answer> Ask(string text, string? talk = null) => _f.C.Assistant.Ask(new Call(_f.C, TestFleet.Tom, null, CancellationToken.None), text, talk);
+    private Task<Answer> Ask(string text, string? talk = null) => _f.C.Assistant.Ask(new Call(_f.C, TestFleet.Ada, null, CancellationToken.None), text, talk);
 
     [Theory]
     // Releasing

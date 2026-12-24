@@ -152,6 +152,18 @@ test("upgrading an agent drops no request", async () => {
   expect(on(2, "ls /usr/local/bin/adj.old").code).toBe(0);
 }, T);
 
+test("installing an agent again on a server that has one drops no request either", async () => {
+  const l = load(3, "pinned.fleet.localhost");
+  await Bun.sleep(300);
+  const r = on(3, "adj install agent");
+  expect(r.code).toBe(0);
+  await until("it to report in", async () => (await node("vps3")).status === "online" && on(3, "systemctl is-active adjutant adjutant-http.socket adjutant-https.socket adjutant-link.socket").out === "active\nactive\nactive\nactive");
+  await Bun.sleep(1500);
+  const { ok, bad, slowest } = await l.stop();
+  console.log(`      reinstalled under load: ${ok} requests, ${bad.length} failed, slowest ${slowest.toFixed(0)} ms`);
+  expect(bad).toEqual([]);
+}, T);
+
 test("an agent can be told that the control plane moved", async () => {
   const before = (await node("vps3")).lastSeen;
   const r = on(3, "adj rehome https://vps1:7700");

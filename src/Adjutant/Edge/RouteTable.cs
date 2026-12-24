@@ -24,6 +24,8 @@ public sealed class RouteTable
             foreach (var (suffix, r) in _wildcards) if (host.EndsWith(suffix, StringComparison.OrdinalIgnoreCase)) { routes = r; break; }
             if (routes is null) return null;
         }
+        // Many apps treat //admin like /admin, so a password or limit on /admin has to cover both.
+        if (path.Contains("//", StringComparison.Ordinal)) path = "/" + string.Join('/', path.Split('/', StringSplitOptions.RemoveEmptyEntries));
         foreach (var r in routes) if (Covers(r.PathPrefix, path)) return r;
         return null;
     }

@@ -33,8 +33,8 @@ public sealed partial class Actions
                 : a.Upload ? new Source { Type = SourceType.Upload, Path = a.Path }
                 : throw new Refusal("Say where the service comes from: image, repo, or upload=true.");
             var s = NewService(project, name, ServiceKind.App, source);
-            s = Merge(s, a);
-            if (a.Domain != "none") s = s with { Domains = [new Domain { Host = Host(a.Domain, s), Generated = a.Domain is null }] };
+            s = Merge(s, Own(c, a));
+            if (a.Domain != "none") s = s with { Domains = [new Domain { Host = Claim(c, Host(a.Domain, s), "/", s.Id), Generated = a.Domain is null }] };
             Save(s, project);
             if (!a.Deploy || a.Upload) return new Reply($"Created {project}/{name}.{(a.Upload ? " Upload its source with `adj up`, or PUT a .tar.gz to /api/upload and pass the id to service.deploy." : "")}", _c.ServiceView(s), $"Created {project}/{name}.");
             return await Finish(c, _c.Deployer.Start(s, c.Actor, "Created"), a.Wait, $"Created {project}/{name}.");
@@ -43,7 +43,7 @@ public sealed partial class Actions
         Add("service.update", Risk.Write, "Change configuration and roll it out. Unmentioned fields stay as they are", A.UpdateArgs, async (c, a) =>
         {
             var before = c.Service(a.Service);
-            var after = Merge(before, a);
+            var after = Merge(before, Own(c, a));
             if (a.Image is not null) after = after with { Source = after.Source with { Type = SourceType.Image, Image = c.Image(a.Image) } };
             if (a.Repo is not null) after = after with { Source = after.Source with { Type = SourceType.Git, Repo = CleanRepo(a.Repo) } };
             if (a.Branch is not null || a.Path is not null || a.Credential is not null) after = after with { Source = after.Source with { Branch = a.Branch ?? after.Source.Branch, Path = a.Path ?? after.Source.Path, Credential = a.Credential ?? after.Source.Credential } };
@@ -182,8 +182,7 @@ public sealed partial class Actions
             var s = c.Service(a.Service);
             var host = CleanHost(a.Host);
             var path = a.Path.StartsWith('/') ? a.Path : "/" + a.Path;
-            if (_c.Store.Services.All.FirstOrDefault(x => x.Domains.Any(d => d.Host == host && d.PathPrefix == path)) is { } owner && owner.Id != s.Id) throw new Refusal($"{host}{(path == "/" ? "" : path)} already belongs to {owner.Project}/{owner.Name}.", 409);
-            if (_c.Planner.PanelHosts(_c.Store.Settings).Contains(host)) throw new Refusal($"{host} is the address of Adjutant itself.", 409);
+            Claim(c, host, path, s.Id);
             var old = s.Domains.FirstOrDefault(x => x.Host == host && x.PathPrefix == path);
             var auth = a.BasicAuth is "" ? null : a.BasicAuth?.Split(':', 2) is [var u, var p] ? $"{u}:{Secrets.Sha256(p)}" : a.BasicAuth is null ? old?.BasicAuth : throw new Refusal("basicAuth must look like user:password.");
             if (a.RateLimit is < 0 or > 1_000_000) throw new Refusal("rateLimit counts requests per minute, from 0 (no limit) to 1000000.");
@@ -257,11 +256,31 @@ public sealed partial class Actions
         _c.DomainsChanged();
     }
 
+    /// <summary>Checks that this address is free, and that a token for one project does not take a part of another's.</summary>
+    private string Claim(Call c, string host, string path, string? service)
+    {
+        if (_c.Planner.PanelHosts(_c.Store.Settings).Contains(host)) throw new Refusal($"{host} is the address of Adjutant itself.", 409);
+        var others = _c.Store.Services.All.Where(x => x.Id != service && x.Domains.Any(d => d.Host == host)).ToList();
+        if (others.FirstOrDefault(x => x.Domains.Any(d => d.Host == host && d.PathPrefix == path)) is { } owner) throw new Refusal($"{host}{(path == "/" ? "" : path)} already belongs to {owner.Project}/{owner.Name}.", 409);
+        if (c.Token?.Project is { } p && others.Any(x => x.Project != p)) throw new Refusal($"{host} belongs to another project.", 403);
+        return host;
+    }
+
+    /// <summary>What only this caller's rights decide: a token for one project may not read another's variables.</summary>
+    private static T Own<T>(Call c, T a) where T : ServiceFields
+    {
+        if (c.Token?.Project is { } p)
+        {
+            foreach (var (k, v) in a.Env ?? []) if (v is not null && Planner.Mentions(v).Any(x => x is not null && x != p)) throw new Refusal($"{k} refers to another project; this token is limited to '{p}'.", 403);
+        }
+        return a;
+    }
+
     private string Host(string? asked, Service s)
     {
         if (asked is { Length: > 0 }) return CleanHost(asked);
         var host = s.Name == s.Project || s.Project == "main" ? $"{s.Name}.{_c.Planner.BaseDomain()}" : $"{s.Name}-{s.Project}.{_c.Planner.BaseDomain()}";
-        return _c.Store.Services.All.Any(x => x.Id != s.Id && x.Domains.Any(d => d.Host == host)) ? $"{s.Name}-{s.Project}-{Ids.New("x", 4)[2..]}.{_c.Planner.BaseDomain()}" : host;
+        return _c.Planner.PanelHosts(_c.Store.Settings).Contains(host) || _c.Store.Services.All.Any(x => x.Id != s.Id && x.Domains.Any(d => d.Host == host)) ? $"{s.Name}-{s.Project}-{Ids.New("x", 4)[2..]}.{_c.Planner.BaseDomain()}" : host;
     }
 
     [GeneratedRegex(@"^(\*\.)?([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")]
@@ -305,6 +324,7 @@ public sealed partial class Actions
             s = s with { Volumes = [.. vols.Select(v => new Volume(v.Key, v.Value))] };
         }
         if (a.PublishPorts is { } ports) s = s with { Ports = [.. ports.Select(x => new PublishedPort(int.TryParse(x.Key, out var h) ? Between(h, 1, 65535, "host port") : throw new Refusal($"'{x.Key}' is not a port."), Between(x.Value, 1, 65535, "container port")))] };
+        if (a.HealthPath is { Length: > 0 } hp && hp[0] != '/') throw new Refusal("healthPath starts with a slash, like /healthz.");
         if (a.HealthPath is not null) s = s with { Health = s.Health with { Path = a.HealthPath.Length == 0 ? null : a.HealthPath } };
         if (a.GraceSeconds is { } g) s = s with { Health = s.Health with { GraceSeconds = Between(g, 5, 900, "graceSeconds") } };
         if (a.SleepAfterMinutes is { } sleep) s = s with { SleepAfterSeconds = s.Kind == ServiceKind.Database && sleep > 0 ? throw new Refusal("Databases stay on: their clients expect an open connection.") : (int)(Math.Max(0, sleep) * 60) };
