@@ -170,6 +170,8 @@ public sealed class Store : IDisposable
     public string? GetValue(string key) { string? v = null; Query("SELECT value FROM kv WHERE key=$1", r => v = r.GetString(0), key); return v; }
     public void SetValue(string key, string value) => Exec("INSERT INTO kv VALUES($1,$2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", key, value);
 
+    public void DropValue(string key) => Exec("DELETE FROM kv WHERE key=$1", key);
+
     /// <summary>Daily trim so the database stays small on a small disk.</summary>
     public void Housekeep()
     {

@@ -11,6 +11,9 @@ public sealed partial class Actions
 
     [GeneratedRegex("(?i)(secret|password|passwd|token|private|api_?key|access_?key|credential|_dsn$|database_url$|_key$)")]
     private static partial Regex SecretName();
+    /// <summary>scheme://user:password@host</summary>
+    [GeneratedRegex(@"^[a-z][a-z0-9+.-]*://[^/\s:@]*:[^/\s@]+@", RegexOptions.IgnoreCase)]
+    private static partial Regex CarriesPassword();
 
     private void RegisterServices()
     {
@@ -267,7 +270,7 @@ public sealed partial class Actions
             var i = next.FindIndex(e => e.Key == key);
             if (value is null) { if (i >= 0) next.RemoveAt(i); continue; }
             // Sealed by name, unless it merely points at a neighbour and holds no secret itself.
-            var secret = i >= 0 && next[i].Secret || SecretName().IsMatch(key) && !value.StartsWith("${{", StringComparison.Ordinal);
+            var secret = i >= 0 && next[i].Secret || (SecretName().IsMatch(key) || CarriesPassword().IsMatch(value)) && !value.StartsWith("${{", StringComparison.Ordinal);
             var v = new EnvVar { Key = key, Value = secret ? _c.Vault.Seal(value) : value, Secret = secret };
             if (i >= 0) next[i] = v; else next.Add(v);
         }

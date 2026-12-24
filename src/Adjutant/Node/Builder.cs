@@ -136,7 +136,7 @@ public sealed class Builder(Docker docker, string dataDir, Func<string, string, 
         {
             // Through the environment: a token in the URL or argv would show up in process lists and .git/config.
             env["GIT_CONFIG_COUNT"] = "1";
-            env["GIT_CONFIG_KEY_0"] = $"http.{uri.Scheme}://{uri.Host}/.extraHeader";
+            env["GIT_CONFIG_KEY_0"] = $"http.{uri.GetLeftPart(UriPartial.Authority)}/.extraHeader";
             env["GIT_CONFIG_VALUE_0"] = "Authorization: Basic " + Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes("x-access-token:" + token));
         }
         var args = new List<string> { "clone", "--quiet", "--depth", "1", "--recurse-submodules", "--shallow-submodules" };

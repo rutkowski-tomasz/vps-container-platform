@@ -149,17 +149,26 @@ public sealed partial class Actions
 
     private async Task<Reply> Ask(ActionDef def, JsonElement args, Actor actor, ApiToken token, CancellationToken ct, TimeSpan patience, string? why)
     {
+        var raw = args.ValueKind == JsonValueKind.Undefined ? "{}" : args.GetRawText();
         var text = args.ValueKind == JsonValueKind.Undefined ? "{}" : Redact(args);
-        // Asking again for the same thing joins the open request rather than stacking up cards.
-        var approval = _c.Store.Approvals.All.FirstOrDefault(a => a.Status == ApprovalStatus.Pending && a.Action == def.Name && a.Args == text && a.By.TokenId == token.Id);
         TaskCompletionSource<Reply> done;
+        Approval? approval;
+        var isNew = false;
         lock (_gate)
         {
-            approval ??= _c.Store.Approvals.Put(new Approval { Id = Ids.New("apr"), Action = def.Name, Args = text, Summary = Describe(def, args), By = actor, Why = Text.Clip(why, 500), CreatedAt = DateTimeOffset.UtcNow });
+            // Asking again for the same thing joins the open request rather than stacking up cards. "The same" means the real
+            // arguments, not the redacted ones on the card: what a person approves must be what runs.
+            approval = _c.Store.Approvals.All.FirstOrDefault(a => a.Status == ApprovalStatus.Pending && a.Action == def.Name && a.Args == text && a.By.TokenId == token.Id && Recall(a.Id)?.Args == raw);
+            if (approval is null)
+            {
+                isNew = true;
+                approval = new Approval { Id = Ids.New("apr"), Action = def.Name, Args = text, Summary = Describe(def, text), By = actor, Why = Text.Clip(why, 500), CreatedAt = DateTimeOffset.UtcNow };
+                _c.Store.SetValue("approval:" + approval.Id, _c.Vault.Seal(new JsonObject { ["args"] = raw, ["project"] = token.Project }.ToJsonString()));
+                _c.Store.Approvals.Put(approval);
+            }
             if (!_pending.TryGetValue(approval.Id, out done!)) _pending[approval.Id] = done = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            _approvalArgs[approval.Id] = (args.ValueKind == JsonValueKind.Undefined ? default : args.Clone(), token);
         }
-        _c.Announce(approval);
+        if (isNew) _c.Announce(approval);
         if (patience > TimeSpan.Zero)
         {
             try { return await done.Task.WaitAsync(patience, ct); } catch (TimeoutException) { }
@@ -167,18 +176,36 @@ public sealed partial class Actions
         return new Reply($"Waiting for a human to approve: {approval.Summary}\nApproval id: {approval.Id}. Call approval.get with it to see the decision; do not retry the action.", new JsonObject { ["pending"] = true, ["approval"] = approval.Id });
     }
 
-    private readonly Dictionary<string, (JsonElement Args, ApiToken Token)> _approvalArgs = [];
-
-    private static string Redact(JsonElement args)
+    /// <summary>What was really asked, sealed on disk, so a decision still works after a restart.</summary>
+    private (string Args, string? Project)? Recall(string id)
     {
-        var o = JsonNode.Parse(args.GetRawText());
-        if (o is JsonObject obj) foreach (var k in new[] { "value", "password", "secretKey", "target", "basicAuth" }) if (obj[k] is not null) obj[k] = "•••";
-        return o?.ToJsonString() ?? "{}";
+        if (_c.Store.GetValue("approval:" + id) is not { Length: > 0 } saved) return null;
+        try { var o = JsonNode.Parse(_c.Vault.Unseal(saved))!; return (o["args"]!.GetValue<string>(), o["project"]?.GetValue<string>()); }
+        catch (System.Security.Cryptography.CryptographicException) { return null; } // the master key was replaced
     }
 
-    private static string Describe(ActionDef def, JsonElement args)
+    /// <summary>What the card and the audit trail show. Secrets inside env and manifests are hidden wherever they are nested.</summary>
+    internal static string Redact(JsonElement args)
     {
-        var parts = args.ValueKind == JsonValueKind.Object ? args.EnumerateObject().Where(p => p.Name is not ("wait" or "value" or "password" or "secretKey")).Select(p => $"{p.Name} {Text.Clip(p.Value.ValueKind == JsonValueKind.String ? p.Value.GetString() : p.Value.GetRawText(), 120)}") : [];
+        static void Hide(JsonNode? n)
+        {
+            if (n is JsonArray a) { foreach (var x in a) Hide(x); return; }
+            if (n is not JsonObject o) return;
+            foreach (var (k, v) in o.ToList())
+            {
+                if (v is null) continue;
+                if (v.GetValueKind() == JsonValueKind.String && (k is "value" or "password" or "secretKey" or "target" or "basicAuth" || SecretName().IsMatch(k)) && !v.GetValue<string>().StartsWith("${{", StringComparison.Ordinal)) o[k] = "•••";
+                else Hide(v);
+            }
+        }
+        var root = JsonNode.Parse(args.GetRawText());
+        Hide(root);
+        return root?.ToJsonString(J.Wire.Options) ?? "{}";
+    }
+
+    private static string Describe(ActionDef def, string redacted)
+    {
+        var parts = JsonNode.Parse(redacted) is JsonObject o ? o.Where(p => p.Key is not ("wait" or "value" or "password" or "secretKey" or "target") && p.Value is not null).Select(p => $"{p.Key} {Text.Clip(p.Value!.GetValueKind() == JsonValueKind.String ? p.Value.GetValue<string>() : p.Value.ToJsonString(J.Wire.Options), 160)}") : [];
         return $"{def.Name.Replace('.', ' ')}: {string.Join(", ", parts)}".TrimEnd(' ', ':');
     }
 
@@ -186,20 +213,34 @@ public sealed partial class Actions
     {
         var a = _c.Store.Approvals.Get(id);
         if (a.Status != ApprovalStatus.Pending) throw new Refusal($"This request was already {Text.Enum(a.Status)}.", 409);
-        (JsonElement Args, ApiToken Token) saved;
+        (string Args, string? Project)? saved;
         TaskCompletionSource<Reply>? done;
-        lock (_gate) { _pending.Remove(id, out done); if (!_approvalArgs.Remove(id, out saved)) { _c.Store.Approvals.Put(a with { Status = ApprovalStatus.Expired, DecidedAt = DateTimeOffset.UtcNow }); throw new Refusal("The control plane restarted since this was requested. Ask the agent to try again.", 409); } }
+        lock (_gate)
+        {
+            if (_c.Store.Approvals.Get(id).Status != ApprovalStatus.Pending) throw new Refusal("Somebody else just decided this.", 409);
+            saved = Recall(id);
+            _c.Store.DropValue("approval:" + id);
+            _pending.Remove(id, out done);
+            _c.Store.Approvals.Put(a with { Status = saved is null ? ApprovalStatus.Expired : approve ? ApprovalStatus.Approved : ApprovalStatus.Denied, DecidedBy = by.Name, DecidedAt = DateTimeOffset.UtcNow });
+        }
+        if (saved is null) throw new Refusal("What was asked for can no longer be read. Ask the agent to try again.", 409);
         if (!approve)
         {
-            _c.Store.Approvals.Put(a with { Status = ApprovalStatus.Denied, DecidedBy = by.Name, DecidedAt = DateTimeOffset.UtcNow });
             done?.TrySetResult(new Reply($"A human denied this: {a.Summary}. Do not try to reach the same result another way."));
             _c.Say(by, "denied", a.By.Name, a.Summary);
             return "Denied.";
         }
-        _c.Store.Approvals.Put(a with { Status = ApprovalStatus.Approved, DecidedBy = by.Name, DecidedAt = DateTimeOffset.UtcNow });
+        // A token revoked in the meantime must not get its wish. The assistant's own token exists only in memory.
+        if (a.By.TokenId is { } tid && tid != "assistant" && _c.Store.Tokens.Find(tid) is null)
+        {
+            _c.Store.Approvals.Edit(id, x => x with { Status = ApprovalStatus.Expired, Result = "The token was revoked." });
+            throw new Refusal("The token that asked for this has been revoked, so it was not run.", 409);
+        }
+        var token = new ApiToken { Id = a.By.TokenId ?? "", Name = a.By.Name, Hash = "", Scope = Risk.Destructive, Project = saved.Value.Project };
         _c.Say(by, "approved", a.By.Name, a.Summary);
         Reply reply;
-        try { reply = await Run(_all[a.Action], saved.Args, a.By, saved.Token with { Scope = Risk.Destructive }, ct); }
+        using var doc = JsonDocument.Parse(saved.Value.Args);
+        try { reply = await Run(_all[a.Action], doc.RootElement, a.By, token, ct); }
         catch (Refusal e) { reply = new Reply("Approved, but it failed: " + e.Message); }
         _c.Store.Approvals.Edit(id, x => x with { Result = Text.Clip(reply.Text, 2000) });
         done?.TrySetResult(reply);
@@ -211,7 +252,8 @@ public sealed partial class Actions
         foreach (var a in _c.Store.Approvals.All.Where(a => a.Status == ApprovalStatus.Pending && a.CreatedAt < DateTimeOffset.UtcNow.AddHours(-24)).ToList())
         {
             _c.Store.Approvals.Put(a with { Status = ApprovalStatus.Expired, DecidedAt = DateTimeOffset.UtcNow });
-            lock (_gate) { _approvalArgs.Remove(a.Id); if (_pending.Remove(a.Id, out var d)) d.TrySetResult("Nobody decided within a day, so this expired."); }
+            _c.Store.DropValue("approval:" + a.Id);
+            lock (_gate) { if (_pending.Remove(a.Id, out var d)) d.TrySetResult("Nobody decided within a day, so this expired."); }
         }
         foreach (var old in _c.Store.Approvals.All.Where(a => a.Status != ApprovalStatus.Pending).OrderByDescending(a => a.CreatedAt).Skip(100).ToList()) _c.Store.Approvals.Remove(old.Id);
     }

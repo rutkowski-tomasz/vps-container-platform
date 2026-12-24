@@ -121,7 +121,7 @@ public sealed class Deployer
 
             var builder = place.Nodes.FirstOrDefault(_hub.IsConnected) ?? _hub.ConnectedNodes.FirstOrDefault();
             if (builder is null) { AppendLog(d.Id, "Waiting for a node to come online."); return; }
-            var token = s.Source.Credential is { } c && _store.Settings.Secrets.TryGetValue(c, out var sealedToken) ? _vault.Unseal(sealedToken) : null;
+            var token = GitCredential(s.Source);
             var previous = _store.Deployments.All.Where(x => x.ServiceId == s.Id && x.UploadBlob is not null).MaxBy(x => x.Number)?.UploadBlob;
             var upload = d.UploadBlob ?? (s.Source.Type == SourceType.Upload ? previous : null);
             if (s.Source.Type == SourceType.Upload && upload is null) throw new Refusal("Nothing has been uploaded yet. Run `adj up` in the project folder.");
@@ -135,6 +135,22 @@ public sealed class Deployer
             AppendLog(d.Id, $"Building on {_store.Nodes.Find(builder)?.Name}");
             _ = next;
         }
+    }
+
+    /// <summary>
+    /// Whoever may create services picks the repository address, and the credential travels to that address. So each
+    /// credential is tied to one host; otherwise "deploy from my server with your token" would give it away.
+    /// </summary>
+    internal string? GitCredential(Source source)
+    {
+        if (source.Credential is not { Length: > 0 } name) return null;
+        var settings = _store.Settings;
+        if (name is "hetzner" or "cloudflare" or "anthropic" or "s3") throw new Refusal($"'{name}' is not a git credential.");
+        if (!settings.Secrets.TryGetValue(name, out var value)) throw new Refusal($"There is no stored credential '{name}'. An owner can add it with secret.set.");
+        var allowed = settings.SecretHosts.GetValueOrDefault(name) ?? name switch { "github" => "github.com", "gitlab" => "gitlab.com", "bitbucket" => "bitbucket.org", "codeberg" => "codeberg.org", _ => null }
+            ?? throw new Refusal($"Say which host may receive '{name}': secret.set name={name} value=… host=git.example.com");
+        if (!Uri.TryCreate(source.Repo, UriKind.Absolute, out var uri) || !string.Equals(uri.Host, allowed, StringComparison.OrdinalIgnoreCase)) throw new Refusal($"The credential '{name}' is only sent to {allowed}.");
+        return _vault.Unseal(value);
     }
 
     private void OnBuildDone(string node, BuildDone b)

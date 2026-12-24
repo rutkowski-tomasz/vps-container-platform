@@ -312,6 +312,8 @@ public sealed record Settings
     public IReadOnlyList<NotifyChannel> Channels { get; set; } = [];
     /// <summary>Sealed credentials by name: hetzner, cloudflare, github, anthropic, registry...</summary>
     public IReadOnlyDictionary<string, string> Secrets { get; set; } = new Dictionary<string, string>();
+    /// <summary>The one git host each stored credential may be sent to.</summary>
+    public IReadOnlyDictionary<string, string> SecretHosts { get; set; } = new Dictionary<string, string>();
     public IReadOnlyList<RegistryLogin> Registries { get; set; } = [];
     public string? DnsZoneId { get; init; }
 }

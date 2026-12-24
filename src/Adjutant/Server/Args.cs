@@ -112,7 +112,7 @@ public sealed record SettingsArgs
     public string? AutoscaleRegion { get; init; }
     [Description("Cloudflare zone id, to manage DNS records automatically")] public string? DnsZoneId { get; init; }
 }
-public sealed record SecretArgs([property: Description("Name: hetzner, cloudflare, anthropic, github, or your own")] string Name, [property: Description("Value; empty removes it")] string Value);
+public sealed record SecretArgs([property: Description("Name: hetzner, cloudflare, anthropic, github, or your own")] string Name, [property: Description("Value; empty removes it")] string Value, [property: Description("For git credentials: the only host it is sent to. Known for github, gitlab, bitbucket and codeberg")] string? Host = null);
 public sealed record StorageArgs(string Endpoint, string Bucket, string AccessKey, string SecretKey, string Region = "auto", string Prefix = "adjutant");
 public sealed record ChannelArgs([property: Description("discord, slack, telegram, ntfy or webhook")] string Type, [property: Description("Webhook URL; for telegram 'token/chatId'")] string Target, Severity MinSeverity = Severity.Warning, bool Deployments = false);
 public sealed record RegistryArgs([property: Description("Registry host, for example ghcr.io")] string Host, string Username, [property: Description("Empty removes the login")] string Password);

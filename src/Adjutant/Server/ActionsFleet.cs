@@ -142,7 +142,18 @@ public sealed partial class Actions
             _c.DomainsChanged();
             return "Saved.";
         }, fleet: true);
-        Add("secret.set", Risk.Destructive, "Store a credential, encrypted. It can be used but never read back", A.SecretArgs, (c, a) => { var s = _c.Store.Settings; var d = new Dictionary<string, string>(s.Secrets); if (a.Value.Length == 0) d.Remove(a.Name); else d[a.Name] = _c.Vault.Seal(a.Value.Trim()); _c.Store.Save(s with { Secrets = d }); return a.Value.Length == 0 ? $"Removed {a.Name}." : $"Stored {a.Name}."; }, fleet: true);
+        Add("secret.set", Risk.Destructive, "Store a credential, encrypted. It can be used but never read back", A.SecretArgs, (c, a) =>
+        {
+            var name = a.Name.Trim();
+            if (name.Length is 0 or > 60) throw new Refusal("The credential needs a name.");
+            var s = _c.Store.Settings;
+            var secrets = new Dictionary<string, string>(s.Secrets);
+            var hosts = new Dictionary<string, string>(s.SecretHosts);
+            if (a.Value.Length == 0) { secrets.Remove(name); hosts.Remove(name); }
+            else { secrets[name] = _c.Vault.Seal(a.Value.Trim()); if (a.Host is not null) hosts[name] = CleanHost(a.Host); }
+            _c.Store.Save(s with { Secrets = secrets, SecretHosts = hosts });
+            return a.Value.Length == 0 ? $"Removed {name}." : $"Stored {name}.{(hosts.TryGetValue(name, out var h) ? $" It is only ever sent to {h}." : "")}";
+        }, fleet: true);
         Add("storage.set", Risk.Destructive, "Send backups to S3-compatible object storage", A.StorageArgs, async (c, a) =>
         {
             var target = new S3Settings { Endpoint = a.Endpoint, Bucket = a.Bucket, Region = a.Region, AccessKey = a.AccessKey, Prefix = a.Prefix.Trim('/') };
