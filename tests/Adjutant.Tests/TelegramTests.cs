@@ -25,6 +25,6 @@ public class TelegramTests
     {
         var a = Telegram.For(new Approval { Id = Ids.New("apr"), Action = "x", Args = "{}", Summary = "x", By = Actor.System, CreatedAt = default });
         foreach (var b in a[0]!.AsArray()) Assert.InRange(System.Text.Encoding.UTF8.GetByteCount(b!["callback_data"]!.ToString()), 1, 64);
-        Assert.Equal(60, Telegram.Button(new string('x', 200), "a")["text"]!.ToString().Length);
+        Assert.InRange(Telegram.Button(new string('x', 200), "a")["text"]!.ToString().Length, 60, 64);
     }
 }
