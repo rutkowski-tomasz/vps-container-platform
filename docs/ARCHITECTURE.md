@@ -58,6 +58,20 @@ other node.
 the others, and both ends check them, so there is no VPN, no shared secret and no certificate authority to run. Agents
 dial out to the control plane, which means a server behind NAT works and no SSH port has to be open.
 
+### Moving
+
+A service without data starts on the new server first, and the old copy stops once the new one answers. A database, an app
+with volumes or a stack cannot run twice, so `Server/Mover.cs` does it in this order:
+
+1. The new server pulls the images and creates networks, folders and volumes. The service works on meanwhile.
+2. It stops. Its files are packed, travel through the control plane, and are unpacked in the new place.
+3. It starts there, and the apps that use it learn the new address.
+
+It stands still only during the second and third step: a few seconds plus the time its files take. The old server keeps
+its copy, so if anything fails, or the control plane is restarted halfway, the service goes on where it was. The copy is
+removed when the service is deleted with its data. Database files are tied to one kind of processor, so x64 and arm64
+do not mix. `node.drain withData=true` empties a whole server like this, one service after another.
+
 ## State
 
 A fleet's whole state is a few hundred small documents. They live in memory and are written through to SQLite
@@ -93,8 +107,10 @@ what a person can, within its limits.
 - **A Telegram chat can give orders** once a signed-in person has paired it with a code shown on their screen. It obeys one
   account in one private chat, buttons work once and for thirty minutes, an order that waited more than five minutes is not
   carried out, and answers that are secrets are not sent. Only a person can connect one, never an agent.
-- **Wrong arguments are refused.** An unknown name is an error and never ignored, so an agent cannot report a change that
-  did not happen.
+- **Wrong arguments are refused.** An unknown, misspelt or repeated name is an error and never ignored, so an agent cannot
+  report a change that did not happen, and an approval cannot show less than what will run.
+- **A yes means what was just said.** The assistant asks about one thing at a time and the next message answers it. A
+  request that is too long for a chat can only be allowed in the control room.
 - **Everything is recorded** with who did it. Credentials never enter that record.
 - **MCP** offers the dozen tools an agent needs every day plus two that find and run everything else, so connecting
   costs about 3,000 tokens instead of one schema for each of the 60 actions.
@@ -113,7 +129,7 @@ proposal for you to confirm.
 |---|---|
 | A container crashes or runs out of memory | Restarted with growing pauses. An incident says why, with its last output |
 | The control plane stops | Everything keeps running and serving. No releases or alerts until it is back |
-| A server falls silent | After 90 seconds its services start elsewhere. Those with data stay put, because the data cannot follow |
+| A server falls silent | After 90 seconds its services start elsewhere. Those with data wait for it, because their data is there |
 | Every server falls silent at once | Probably the control plane's own network, so it waits ten minutes before moving anything |
 | A registry is down | Images already on the server are used |
 | The first server is lost | `adj recover` rebuilds it from object storage, see below |

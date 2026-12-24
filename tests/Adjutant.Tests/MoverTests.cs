@@ -125,4 +125,15 @@ public sealed class MoverTests : IAsyncLifetime
         await _f.Do("node.drain", new() { ["node"] = "atlas", ["withData"] = true });
         await TestFleet.Until(() => Db.Placement is ["node_borealis"] && Db.Moving is null, "the database to follow");
     }
+
+    [Fact]
+    public void Advice_to_save_a_server_says_what_would_stand_still()
+    {
+        _f.C.Store.Services.Edit("svc_maindb", s => s with { Placement = ["node_borealis"], MemoryMb = 256 });
+        _f.C.Store.Nodes.Edit("node_borealis", n => n with { MonthlyCost = 5 });
+        Assert.Null(_f.C.Fleet.Spare()); // what happens by itself never stops a database
+        var a = Assert.Single(_f.C.Advisor.All(), a => a.Title == "You could do without borealis");
+        Assert.Contains("except db: it stands still while its files travel", a.Detail);
+        Assert.Contains("withData", a.Args!.ToJsonString());
+    }
 }

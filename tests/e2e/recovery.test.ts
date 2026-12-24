@@ -53,4 +53,5 @@ test("a new server becomes the old one", async () => {
   const open = await until("the warning", async () => { const l = (await call("incident.list", {}, { token })).text; return /had no backup elsewhere/.test(l) && l; }, 30);
   expect(open).toContain("rec/files");
   for (const s of ["db", "site", "web", "files"]) await call("service.delete", { service: "rec/" + s, deleteData: true }, { token });
+  await call("storage.set", { endpoint: "", bucket: "", accessKey: "", secretKey: "" }, { token }); // it ends with this test
 }, T);

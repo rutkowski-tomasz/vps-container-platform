@@ -40,7 +40,7 @@ More servers: *Servers → Add a server* gives you one command to paste, or orde
 | **Serve** | HTTPS on its own, static sites without a container, password and visitor limits per address, requests go to whichever server runs the app |
 | **Sleep** | apps nobody visits are stopped and cost nothing; the next visitor waits about a second |
 | **Data** | Postgres, MySQL, MariaDB, Redis and MongoDB, with daily backups to any S3 storage and restore. Apps and compose stacks too: all volumes at one moment, without a failed request |
-| **Fleet** | servers join with one command and no open SSH port. Services move by themselves when one dies. Servers can be ordered and cancelled as needed, within a budget |
+| **Fleet** | servers join with one command and no open SSH port. Services move by themselves when one dies, and on command with all their data. Servers can be ordered and cancelled as needed, within a budget |
 | **Watch** | charts, logs, terminal, and problems explained in a sentence, sent to Discord, Slack, Telegram, ntfy or a webhook |
 | **Save** | tells you what costs too much: oversized limits, sleepy apps, a server you could do without |
 
@@ -86,8 +86,17 @@ The proxy with one processor core, 64 connections and answers of 1 KB over plain
 | Traefik 3 | 14,301 | 14.9 ms |
 | Caddy 2 | 11,062 | 13.0 ms |
 
+Freshly installed on the same machine, with nothing deployed yet:
+
+| | Processes | Memory | Processor, share of one core |
+|---|---|---|---|
+| **Adjutant** | 1 | 34 MB | 0.03 % |
+| Dokploy 0.31 | 12 | 340 MB | 0.3 % |
+| Coolify 4.7 | 34 | 498 MB | 6 %, some of it for failed attempts to reach its own server in the test setup |
+
 All on the same machine with four 2.1 GHz cores, so compare the rows with each other and not with numbers from elsewhere.
-HTTPS and HTTP/2 were not measured. The method, the scripts and every round are in [tests/bench](tests/bench/RESULTS.md).
+HTTPS and HTTP/2 were not measured. Memory is counted
+with shared pages divided among processes in the last table, and in full in the first. The method, the scripts and every round are in [tests/bench](tests/bench/RESULTS.md).
 
 ## More
 

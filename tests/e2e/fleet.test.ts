@@ -178,12 +178,12 @@ const inNotes = async (command: string) => (await call("service.exec", { service
 const frozen = () => on(2, "docker ps -q --filter status=paused").out;
 
 test("a stack on another server is backed up through the control plane, and restored", async () => {
-  const yaml = `services:\n  web:\n    image: traefik/whoami\n    ports: ["80"]\n  keeper:\n    image: alpine:3.22\n    init: true\n    command: ["sleep", "infinity"]\n    volumes: ["pages:/pages"]\nvolumes: { pages: {} }\n`;
+  const yaml = `services:\n  web:\n    image: traefik/whoami\n    ports: ["80"]\n  keeper:\n    image: alpine:3.22\n    init: true\n    command: ["sleep", "infinity"]\n    volumes: ["pages:/pages", "./own:/own"]\nvolumes: { pages: {} }\n`;
   await call("compose.deploy", { name: "notes", project: "fleet", yaml, domain: "notes.fleet.localhost", node: "vps2" });
   await until("the stack", async () => (await via(1, "notes.fleet.localhost")).status === 200, 60);
   expect(on(2, "docker ps --format '{{.Image}}'").out).toContain("alpine:3.22");
   // Many small files, because reading them is what takes long while the stack stands still.
-  await inNotes("mkdir -p /pages/many && cd /pages/many && seq 60000 | split -l 1 -a 5 - n && echo first > /pages/title");
+  await inNotes("mkdir -p /pages/many && cd /pages/many && seq 60000 | split -l 1 -a 5 - n && echo first > /pages/title && echo kept > /own/file");
   const { data } = await call("backup.run", { service: "fleet/notes" });
   expect(data.still).toBeGreaterThan(0);
   expect(on(1, `gzip -t < /var/lib/adjutant/blobs/${data.location.slice(6)}`).code).toBe(0); // the archive is on vps1
@@ -212,6 +212,7 @@ test("a database and a stack move to another server with everything they keep", 
   console.log(`      ${(await call("service.move", { service: "fleet/notes", node: "vps3" })).text}`);
   for (const n of [1, 2, 3]) await until(`vps${n} to route there`, async () => (await via(n, "notes.fleet.localhost")).status === 200);
   expect(await inNotes("cat /pages/title; ls /pages/many | wc -l")).toBe("first\n60000");
+  expect(await inNotes("cat /own/file")).toBe("kept"); // a folder of the stack, not a volume
   expect([containers(2, id), containers(3, id).split("\n").length]).toEqual(["", 2]);
   await inNotes("echo moved > /pages/title; rm -r /pages/many/xaaaa; true");
   await call("service.move", { service: "fleet/notes", node: "vps2" }); // over the copy that stayed behind

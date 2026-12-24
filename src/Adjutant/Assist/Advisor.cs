@@ -29,8 +29,11 @@ public sealed class Advisor(Control c)
     {
         var settings = c.Store.Settings;
         var cur = settings.Currency;
-        if (c.Fleet.Spare() is { } spare)
-            yield return new(IdOf("spare", spare.Id), "cost", $"You could do without {spare.Name}", $"Everything on it fits on the other nodes with room to spare. {(spare.MonthlyCost > 0 ? $"Removing it saves {Text.Money(spare.MonthlyCost, cur)} a month." : "")} Draining moves its services first, without downtime.", spare.MonthlyCost, 0, spare.Id, "node.drain", new() { ["node"] = spare.Name });
+        if ((c.Fleet.Spare() ?? c.Fleet.Spare(withData: true)) is { } spare)
+        {
+            var kept = c.Store.Services.All.Where(s => s.Placement.Contains(spare.Id) && !Fleet.Movable(s)).Select(s => s.Name).Order().ToList();
+            yield return new(IdOf("spare", spare.Id), "cost", $"You could do without {spare.Name}", $"Everything on it fits on the other nodes with room to spare. {(spare.MonthlyCost > 0 ? $"Removing it saves {Text.Money(spare.MonthlyCost, cur)} a month. " : "")}Draining moves its services first, without downtime{(kept.Count > 0 ? $", except {string.Join(", ", kept)}: {(kept.Count == 1 ? "it stands" : "they stand")} still while {(kept.Count == 1 ? "its" : "their")} files travel" : "")}.", spare.MonthlyCost, 0, spare.Id, "node.drain", kept.Count > 0 ? new() { ["node"] = spare.Name, ["withData"] = true } : new() { ["node"] = spare.Name });
+        }
 
         foreach (var s in c.Store.Services.All.Where(s => !s.Stopped && s.PreviewOf is null))
         {

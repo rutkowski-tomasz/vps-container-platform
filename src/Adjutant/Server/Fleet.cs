@@ -227,14 +227,15 @@ public sealed class Fleet(Store store, Vault vault, Hub hub, Planner planner, Sc
     }
 
     /// <summary>The priciest node whose whole load would fit on the others, if there is one.</summary>
-    public FleetNode? Spare(IReadOnlyCollection<FleetNode>? among = null)
+    /// <param name="withData">Also consider nodes with data on them. Moving that takes a pause, so only a person decides it.</param>
+    public FleetNode? Spare(IReadOnlyCollection<FleetNode>? among = null, bool withData = false)
     {
         var nodes = among ?? store.Nodes.All.Where(Scheduler.Usable).ToList();
         if (nodes.Count < 2) return null;
         foreach (var n in nodes.Where(n => !n.Local).OrderByDescending(n => n.MonthlyCost))
         {
             var here = store.Services.All.Where(s => s.Placement.Contains(n.Id)).ToList();
-            if (here.Any(s => !Movable(s))) continue;
+            if (here.Any(s => !Movable(s)) && !(withData && nodes.Any(o => o.Id != n.Id && o.Facts.Arch == n.Facts.Arch))) continue;
             var free = nodes.Where(o => o.Id != n.Id).Sum(o => Math.Max(0, Scheduler.Capacity(o) - scheduler.Committed(o.Id)));
             if (free > scheduler.Committed(n.Id) * 1.3) return n;
         }
