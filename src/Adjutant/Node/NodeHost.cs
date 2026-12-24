@@ -66,6 +66,7 @@ public sealed class NodeHost : IAsyncDisposable
     public void Start()
     {
         var ct = _stop.Token;
+        Files.DeleteTree(Path.Combine(_dataDir, "tmp")); // halves of what an earlier process was working on
         Apply(Reconciler.Spec);
         _ = Supervise("reconciler", () => Reconciler.Run(ct), ct);
         _ = Supervise("sampler", () => SampleLoop(ct), ct);
@@ -291,8 +292,8 @@ public sealed class NodeHost : IAsyncDisposable
             done = t.Kind switch
             {
                 "exec" => await Exec(t, cts.Token),
-                "backup" => await Backup(t, cts.Token),
-                "restore" => await Restore(t, cts.Token),
+                "backup" => await WithData(Backup(t, cts.Token)),
+                "restore" => await WithData(Restore(t, cts.Token)),
                 "traffic" => new TaskDone(t.TaskId, true, Traffic(t), 0),
                 "restart" => await Restart(t, cts.Token),
                 "prune" => await PruneNow(t, cts.Token),
@@ -306,6 +307,15 @@ public sealed class NodeHost : IAsyncDisposable
         catch (OperationCanceledException) { done = new TaskDone(t.TaskId, false, $"Timed out after {t.TimeoutSeconds}s.", 124); }
         catch (Exception e) { done = new TaskDone(t.TaskId, false, e.Message, 1); }
         Out?.Invoke(done with { Seconds = clock.Elapsed.TotalSeconds });
+    }
+
+    private int _dataTasks;
+
+    /// <summary>Counts what an upgrade should not interrupt.</summary>
+    private async Task<TaskDone> WithData(Task<TaskDone> work)
+    {
+        Interlocked.Increment(ref _dataTasks);
+        try { return await work; } finally { Interlocked.Decrement(ref _dataTasks); }
     }
 
     private async Task<TaskDone> Exec(RunTask t, CancellationToken ct)
@@ -379,7 +389,7 @@ public sealed class NodeHost : IAsyncDisposable
                 var data = await Reconciler.DataOf(t.ServiceId!, t.Volumes, ct);
                 if (data.Count == 0) return new TaskDone(t.TaskId, false, NothingYet, 1);
                 if (!await Docker.HasImage(Tools, ct)) await Docker.Pull(Tools, null, null, ct); // now, not while the service stands still
-                var need = await SizeOf(data, ct);
+                var need = await SizeOf(t.ServiceId!, data, ct);
                 var disk = new DriveInfo(_dataDir);
                 var spare = disk.AvailableFreeSpace - disk.TotalSize / 20; // a full disk would hurt everything on this server
                 if (need * 2 > spare) return new TaskDone(t.TaskId, false, $"Not enough room on this server: the copy needs up to {Text.Bytes(need * 2)} and {Text.Bytes(Math.Max(0, spare))} can be used. Keep fewer backups, or send them to object storage.", 1);
@@ -390,7 +400,7 @@ public sealed class NodeHost : IAsyncDisposable
                     var r = await Reconciler.Still(t.ServiceId!, false, async () =>
                     {
                         var clock = Stopwatch.StartNew();
-                        var done = await Toolbox(data, "ro", ["-v", $"{Path.GetDirectoryName(file)}:/out"], ["tar", raw is null ? "-czf" : "-cf", $"/out/{Path.GetFileName(raw ?? file)}", "-C", "/data", "."], ct);
+                        var done = await Toolbox(t.ServiceId!, data, "ro", ["-v", $"{Path.GetDirectoryName(file)}:/out"], ["tar", raw is null ? "-czf" : "-cf", $"/out/{Path.GetFileName(raw ?? file)}", "-C", "/data", "."], ct);
                         still = clock.Elapsed.TotalSeconds;
                         return done;
                     }, ct);
@@ -416,12 +426,12 @@ public sealed class NodeHost : IAsyncDisposable
     public const string NothingYet = "It has not stored anything on this server yet.";
 
     /// <summary>Runs a command in a throwaway container that sees the data below /data, so root-owned files and any volume driver work.</summary>
-    private static Task<Proc.Result> Toolbox(List<(string Name, string Source)> data, string mode, string[] options, string[] command, CancellationToken ct) =>
-        Proc.Run("docker", ["run", "--rm", "--network", "none", .. data.SelectMany(d => new[] { "-v", $"{d.Source}:/data/{d.Name}:{mode}" }), .. options, Tools, .. command], TimeSpan.FromHours(1), ct: ct);
+    private static Task<Proc.Result> Toolbox(string serviceId, List<(string Name, string Source)> data, string mode, string[] options, string[] command, CancellationToken ct) =>
+        Proc.Run("docker", ["run", "--rm", "--network", "none", "--label", $"{Reconciler.ToolLabel}={mode}", "--label", $"{Reconciler.ToolForLabel}={serviceId}", .. data.SelectMany(d => new[] { "-v", $"{d.Source}:/data/{d.Name}:{mode}" }), .. options, Tools, .. command], TimeSpan.FromHours(1), ct: ct);
 
-    private static async Task<long> SizeOf(List<(string Name, string Source)> data, CancellationToken ct)
+    private static async Task<long> SizeOf(string serviceId, List<(string Name, string Source)> data, CancellationToken ct)
     {
-        var r = await Toolbox(data, "ro", [], ["sh", "-c", "find /data -type f -exec stat -c %s {} + 2>/dev/null | awk '{ n += $1 + 1024 } END { printf \"%.0f\", n }'"], ct);
+        var r = await Toolbox(serviceId, data, "ro", [], ["sh", "-c", "find /data -type f -exec stat -c %s {} + 2>/dev/null | awk '{ n += $1 + 1024 } END { printf \"%.0f\", n }'"], ct);
         return long.TryParse(r.Out.Trim(), out var n) ? n : 0;
     }
 
@@ -445,7 +455,7 @@ public sealed class NodeHost : IAsyncDisposable
             if (!await Docker.HasImage(Tools, ct)) await Docker.Pull(Tools, null, null, ct);
             // Look at the whole archive before touching anything: half a restore is worse than none.
             var script = t.Engine == "redis" ? "gunzip -t /in.gz && rm -rf /data/data/* && gunzip -c /in.gz > /data/data/dump.rdb" : "tar -tzf /in.gz >/dev/null && for d in /data/*; do find \"$d\" -mindepth 1 -delete; done && tar -xzf /in.gz -C /data";
-            var r = await Reconciler.Still(t.ServiceId!, true, () => Toolbox(data, "rw", ["-v", $"{file}:/in.gz:ro"], ["sh", "-c", script], ct), ct);
+            var r = await Reconciler.Still(t.ServiceId!, true, () => Toolbox(t.ServiceId!, data, "rw", ["-v", $"{file}:/in.gz:ro"], ["sh", "-c", script], ct), ct);
             return new TaskDone(t.TaskId, r.Ok, r.Ok ? "Restored." : Text.Clip(r.Err, 1000), r.Code);
         }
         finally { File.Delete(file); }
@@ -456,6 +466,7 @@ public sealed class NodeHost : IAsyncDisposable
     private async Task<TaskDone> Upgrade(RunTask t, CancellationToken ct)
     {
         await Replace(t.Blob!, t.Command!, ct);
+        for (var i = 0; Volatile.Read(ref _dataTasks) > 0 && i < 480; i++) await Task.Delay(1000, ct); // let a backup or restore finish
         // The answer has to be on its way before this process ends.
         _ = Task.Delay(500, CancellationToken.None).ContinueWith(_ => Quit(), TaskScheduler.Default);
         return new TaskDone(t.TaskId, true, "The new version is in place.", 0);

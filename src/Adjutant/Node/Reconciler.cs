@@ -59,7 +59,6 @@ public sealed class Reconciler(Docker docker, Runtimes runtimes, string dataDir,
     public async Task Run(CancellationToken ct)
     {
         _ = Task.Run(() => WatchEvents(ct), ct);
-        try { await Thaw(ct); } catch (Exception e) when (e is DockerException or HttpRequestException) { Log.Warn("node", $"docker is not answering yet: {e.Message}"); }
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(60));
         _ = Task.Run(async () => { try { while (await timer.WaitForNextTickAsync(ct)) Kick(); } catch (OperationCanceledException) { } }, ct);
         while (await _wake.Reader.WaitToReadAsync(ct))
@@ -77,6 +76,7 @@ public sealed class Reconciler(Docker docker, Runtimes runtimes, string dataDir,
 
     private async Task Pass(HashSet<string>? only, CancellationToken ct)
     {
+        if (!_ready.Task.IsCompleted) { await TakeOver(ct); _ready.TrySetResult(); }
         var spec = Spec;
         if (Gateway.Length == 0) Gateway = await docker.EnsureNetwork("bridge", ct);
         var containers = (await docker.List(SvcLabel, ct)).ToLookup(c => c.Labels[SvcLabel]);
@@ -672,6 +672,7 @@ public sealed class Reconciler(Docker docker, Runtimes runtimes, string dataDir,
     /// <summary>What a service keeps, as the name it has in a backup and where that is on this server.</summary>
     public async Task<List<(string Name, string Source)>> DataOf(string serviceId, IReadOnlyList<string> volumes, CancellationToken ct)
     {
+        await _ready.Task.WaitAsync(ct); // first the leftovers, or this would be taken for one
         var data = volumes.Select(v => (v, VolumeName(serviceId, v))).ToList();
         foreach (var v in await docker.Volumes($"com.docker.compose.project={StackName(serviceId)}", ct)) data.Add((v.Labels?.GetValueOrDefault("com.docker.compose.volume") ?? v.Name, v.Name));
         var folders = new DirectoryInfo(Path.Combine(StackDir(serviceId), "files"));
@@ -717,9 +718,27 @@ public sealed class Reconciler(Docker docker, Runtimes runtimes, string dataDir,
         }
     }
 
-    /// <summary>Whatever an earlier process of ours froze and did not live to continue.</summary>
-    private async Task Thaw(CancellationToken ct)
+    private readonly TaskCompletionSource _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public const string ToolLabel = "adj.tool", ToolForLabel = "adj.for";
+
+    /// <summary>Finishes what an earlier process of ours began and did not live to end: copies, restores, and what it froze for them.</summary>
+    private async Task TakeOver(CancellationToken ct)
     {
+        foreach (var c in await docker.List(ToolLabel, ct))
+        {
+            if (c.Labels[ToolLabel] != "rw" || c.State != "running") { await docker.Remove(c.Id, ct); continue; } // nobody waits for this copy any more
+            // A restore goes on without us, and nothing may use the files before it is complete.
+            var id = c.Labels.GetValueOrDefault(ToolForLabel, "");
+            var gate = _locks.GetOrAdd(id, _ => new(1, 1));
+            if (!await gate.WaitAsync(0, ct)) continue;
+            Log.Warn("node", $"waiting for the restore of {id} that was running when the agent stopped");
+            _ = Task.Run(async () =>
+            {
+                try { while ((await docker.List(ToolLabel, ct)).Any(x => x.Id == c.Id && x.State == "running")) await Task.Delay(500, ct); }
+                catch (Exception e) when (e is DockerException or HttpRequestException) { Log.Warn("node", $"lost sight of the restore of {id}: {e.Message}"); }
+                finally { gate.Release(); Kick(id); }
+            }, ct);
+        }
         foreach (var c in (await docker.List(SvcLabel, ct)).Where(c => c.State == "paused"))
         {
             await docker.Unpause(c.Id, ct);

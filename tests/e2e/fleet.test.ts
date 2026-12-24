@@ -174,6 +174,76 @@ test("an agent can be told that the control plane moved", async () => {
   expect((await via(1, "pinned.fleet.localhost")).status).toBe(200);
 }, T);
 
+const inNotes = async (command: string) => (await call("service.exec", { service: "fleet/notes", container: "keeper", command })).data.output.trim();
+const frozen = () => on(2, "docker ps -q --filter status=paused").out;
+
+test("a stack on another server is backed up through the control plane, and restored", async () => {
+  const yaml = `services:\n  web:\n    image: traefik/whoami\n    ports: ["80"]\n  keeper:\n    image: alpine:3.22\n    init: true\n    command: ["sleep", "infinity"]\n    volumes: ["pages:/pages"]\nvolumes: { pages: {} }\n`;
+  await call("compose.deploy", { name: "notes", project: "fleet", yaml, domain: "notes.fleet.localhost", node: "vps2" });
+  await until("the stack", async () => (await via(1, "notes.fleet.localhost")).status === 200, 60);
+  expect(on(2, "docker ps --format '{{.Image}}'").out).toContain("alpine:3.22");
+  // Many small files, because reading them is what takes long while the stack stands still.
+  await inNotes("mkdir -p /pages/many && cd /pages/many && seq 60000 | split -l 1 -a 5 - n && echo first > /pages/title");
+  const { data } = await call("backup.run", { service: "fleet/notes" });
+  expect(data.still).toBeGreaterThan(0);
+  expect(on(1, `gzip -t < /var/lib/adjutant/blobs/${data.location.slice(6)}`).code).toBe(0); // the archive is on vps1
+  expect(on(2, "ls -A /var/lib/adjutant/node/tmp").out).toBe("");
+  await inNotes("echo second > /pages/title; rm -r /pages/many; echo x > /pages/new");
+  await call("backup.restore", { service: "fleet/notes", backup: data.id });
+  await until("the stack", async () => (await via(1, "notes.fleet.localhost")).status === 200, 60);
+  expect(await inNotes("cat /pages/title; ls /pages; ls /pages/many | wc -l")).toBe("first\nmany\ntitle\n60000");
+  expect(frozen()).toBe("");
+}, T);
+
+const agent = () => on(2, "systemctl show -p MainPID --value adjutant").out;
+const replaced = (pid: string) => until("the new process", async () => agent() !== pid && agent() !== "0", 60);
+const tools = (mode: string) => on(2, `docker ps -q --filter label=adj.tool=${mode}`).out;
+
+test("an upgrade in the middle of a backup waits for it, and leaves nothing frozen", async () => {
+  await inNotes("cd /pages/many && seq 140000 | split -l 1 -a 5 - m");
+  const pid = agent(), l = load(1, "notes.fleet.localhost");
+  const backup = call("backup.run", { service: "fleet/notes" });
+  await until("the stack to stand still", async () => frozen() !== "", 60);
+  const up = call("node.upgrade", { node: "vps2" });
+  expect((await backup).data.ok).toBe(true);
+  expect((await up).text).toContain("vps2 now runs");
+  await replaced(pid);
+  await until("it to report in", async () => (await node("vps2")).status === "online");
+  const { ok, bad, slowest } = await l.stop();
+  console.log(`      ${ok} requests meanwhile, ${bad.length} failed, slowest ${slowest.toFixed(0)} ms`);
+  expect(bad).toEqual([]);
+  expect(frozen()).toBe("");
+}, T);
+
+test("an agent that dies in the middle of a backup or a restore cleans up after itself", async () => {
+  await until("a backup", async () => { try { return (await call("backup.run", { service: "fleet/notes" })).data.ok; } catch { return false; } });
+  let pid = agent();
+  const backup = call("backup.run", { service: "fleet/notes" }).then(() => "done", (e) => e.message);
+  await until("the stack to stand still", async () => frozen() !== "", 60);
+  on(2, "systemctl kill -s KILL adjutant");
+  expect(frozen()).not.toBe("");
+  const t0 = performance.now();
+  await until("everything to run", async () => frozen() === "", 30);
+  console.log(`      killed during a backup, running again after ${(performance.now() - t0).toFixed(0)} ms`);
+  expect(await backup).toMatch(/offline/);
+  await replaced(pid);
+  await until("the copy to be gone", async () => tools("ro") === "" && on(2, "ls -A /var/lib/adjutant/node/tmp 2>/dev/null").out === "");
+
+  // What it was busy restoring is completed before the stack may use it.
+  await until("vps2", async () => (await node("vps2")).status === "online" && (await via(1, "notes.fleet.localhost")).status === 200);
+  await inNotes("echo third > /pages/title; rm -r /pages/many");
+  pid = agent();
+  const restore = call("backup.restore", { service: "fleet/notes" }).then(() => "done", (e) => e.message);
+  await until("the restore", async () => tools("rw") !== "", 60);
+  on(2, "systemctl kill -s KILL adjutant");
+  expect(await restore).toMatch(/offline/);
+  await replaced(pid);
+  await until("the stack", async () => (await via(1, "notes.fleet.localhost")).status === 200 && on(2, "docker ps --format '{{.Names}}' | grep -c keeper").out === "1", 90);
+  expect(await inNotes("cat /pages/title; ls /pages/many | wc -l")).toBe("first\n200000");
+  expect(tools("rw")).toBe("");
+  await drop("fleet/notes");
+}, T);
+
 test("a lost server: its services come up elsewhere, and it is welcome back", async () => {
   await call("service.move", { service: "fleet/moving", node: "vps3" });
   await until("it to run on vps3", async () => on(3, "docker ps --format '{{.Names}}' | grep -c moving").out === "1");

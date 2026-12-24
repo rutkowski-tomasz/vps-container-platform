@@ -117,9 +117,9 @@ public sealed partial class Actions
                 var near = Templates.Search(a.Template, null).Take(5).Select(x => x.Id).ToList();
                 throw new Refusal($"No template '{a.Template}'.{(near.Count > 0 ? $" Close: {string.Join(", ", near)}." : "")}", 404);
             }
-            return await Stack(c, a.Name ?? t.Id, a.Project, t.Compose, t.Port, a.Env, a.Domain, t.Id, a.Wait);
+            return await Stack(c, a.Name ?? t.Id, a.Project, t.Compose, t.Port, a.Env, a.Domain, t.Id, a.Node, a.Wait);
         });
-        Add("compose.deploy", Risk.Write, "Deploy a docker-compose stack, or update one with the same name. Coolify-style SERVICE_* variables are generated", A.ComposeArgs, (c, a) => Stack(c, a.Name, a.Project, a.Yaml, null, a.Env, a.Domain, null, a.Wait));
+        Add("compose.deploy", Risk.Write, "Deploy a docker-compose stack, or update one with the same name. Coolify-style SERVICE_* variables are generated", A.ComposeArgs, (c, a) => Stack(c, a.Name, a.Project, a.Yaml, null, a.Env, a.Domain, null, a.Node, a.Wait));
 
         // ── Backups ─────────────────────────────────────────────────────────
 
@@ -208,13 +208,19 @@ public sealed partial class Actions
         : Uri.TryCreate(at, UriKind.Absolute, out var u) && (u.Scheme == "https" || u.Scheme == "http" && u.IsLoopback) ? at.TrimEnd('/')
         : throw new Refusal("The address of the model API must start with https://.");
 
-    private async Task<Reply> Stack(Call c, string rawName, string rawProject, string yaml, int? port, Dictionary<string, string?>? env, string? domain, string? template, bool wait)
+    private async Task<Reply> Stack(Call c, string rawName, string rawProject, string yaml, int? port, Dictionary<string, string?>? env, string? domain, string? template, string? node, bool wait)
     {
         var project = c.Project(rawProject);
         var name = Ids.Slug(rawName);
         var existing = _c.Store.Services.All.FirstOrDefault(s => s.Project == project && s.Name == name);
         if (existing is not null && (existing.Kind != ServiceKind.Compose || template is not null)) throw new Refusal($"{project}/{name} already exists. Choose another name.", 409);
         var s = existing ?? NewService(project, name, ServiceKind.Compose, new Source { Type = SourceType.Compose }) with { MemoryMb = 1024, Health = new HealthCheck { GraceSeconds = 300 } };
+        if (node is { Length: > 0 })
+        {
+            var on = _c.FindNode(node);
+            if (existing is null) s = s with { Node = on.Id };
+            else if (!existing.Placement.Contains(on.Id)) throw new Refusal($"{project}/{name} runs on another node. Use service.move to bring it to {on.Name}.", 409);
+        }
         var stackName = project is "main" ? name : $"{name}-{project}";
         var r = ComposeImporter.Import(yaml, stackName, _c.Planner.BaseDomain(), port, _c.Vault, existing?.Env);
         var domains = existing?.Domains.Count > 0 ? existing.Domains : r.Domains;
