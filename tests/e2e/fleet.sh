@@ -7,7 +7,7 @@
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 bin=${ADJ_BIN:-$here/../../artifacts/adj}
-images="traefik/whoami:latest node:22-alpine postgres:17-alpine"
+images="traefik/whoami:latest node:22-alpine postgres:17-alpine alpine:3.22"
 work=${TMPDIR:-/tmp}/adj-fleet
 
 down() { docker rm -fv vps1 vps2 vps3 adj-registry >/dev/null 2>&1 || true; docker network rm adj-fleet >/dev/null 2>&1 || true; rm -rf "$work"; }
