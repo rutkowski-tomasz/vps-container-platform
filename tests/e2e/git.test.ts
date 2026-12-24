@@ -6,7 +6,7 @@ import { app, call, edge, sh, until, URL_ } from "./lib";
 const T = 120_000;
 const dir = `${process.env.TMPDIR ?? "/tmp"}/adj-git-${crypto.randomUUID()}`;
 const repo = `${dir}/work`, bare = `${dir}/srv/app.git`;
-const git = (...a: string[]) => { const r = sh("git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.com", ...a); if (r.code) throw new Error(r.err); return r.out; };
+const git = (...a: string[]) => { const r = sh("git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...a); if (r.code) throw new Error(r.err); return r.out; };
 let server: ReturnType<typeof Bun.serve>, url = "", secret = "", id = "";
 
 const commit = async (files: Record<string, string>, message: string) => {
