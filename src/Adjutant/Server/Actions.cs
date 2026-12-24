@@ -126,11 +126,8 @@ public sealed partial class Actions
         a.Schema["properties"] is not JsonObject p || p.Count == 0 ? "no arguments"
         : string.Join(", ", p.Select(x => (a.Schema["required"] as JsonArray)?.Any(r => r!.GetValue<string>() == x.Key) == true ? x.Key : x.Key + "?"));
 
-    public IEnumerable<ActionDef> Search(string query)
-    {
-        var words = query.ToLowerInvariant().Split([' ', '.', '_', '-'], StringSplitOptions.RemoveEmptyEntries).Where(w => w.Length > 1).ToList();
-        return _all.Values.Select(a => (a, score: words.Sum(w => (a.Name.Contains(w, StringComparison.OrdinalIgnoreCase) ? 3 : 0) + (a.Description.Contains(w, StringComparison.OrdinalIgnoreCase) ? 1 : 0)))).Where(x => x.score > 0 || words.Count == 0).OrderByDescending(x => x.score).Select(x => x.a);
-    }
+    private Finder? _finder;
+    public IEnumerable<ActionDef> Search(string query) => (_finder ??= new Finder(_all.Values)).Find(query);
 
     // ── Invocation ──────────────────────────────────────────────────────────
 
