@@ -10,8 +10,39 @@ public sealed class Builder(Docker docker, string dataDir, Func<string, string, 
 
     public void Cancel(string deploymentId) { if (_active.TryGetValue(deploymentId, out var c)) c.Cancel(); }
 
+    /// <summary>
+    /// A tag such as "latest" moves. Each release notes the exact image it stood for, so that deploying again brings the
+    /// new one, rolling back brings the old one, and every server runs the same.
+    /// </summary>
+    private async Task<BuildDone> Fetch(BuildRequest r, Action<string> log, CancellationToken ct)
+    {
+        var image = r.Image!;
+        try
+        {
+            log($"Fetching {image}");
+            var last = "";
+            await docker.Pull(image, r.Registries.FirstOrDefault(l => l.Host == Docker.RegistryOf(image)), line => { if (line.StartsWith("Status:", StringComparison.Ordinal)) last = line[8..]; }, ct);
+            if (last.Length > 0) log(last);
+        }
+        catch (Exception e) when (e is DockerException or HttpRequestException)
+        {
+            // A registry that is down is no reason to refuse what is already here.
+            if (!await docker.HasImage(image, ct)) return new BuildDone(r.DeploymentId, false, null, null, null, null, e.Message, null, null, null);
+            log($"The registry could not be asked for a newer version ({e.Message}). Using the copy on this server.");
+        }
+        var pinned = await docker.PinnedName(image, ct);
+        if (pinned is not null) Remember(pinned);
+        return new BuildDone(r.DeploymentId, true, pinned ?? image, null, null, null, null, null, null, null);
+    }
+
+    private string PulledFile => Path.Combine(dataDir, "pulled-images");
+    private readonly Lock _pulled = new();
+    /// <summary>Only images Adjutant itself fetched are ever removed again.</summary>
+    private void Remember(string pinned) { lock (_pulled) { var known = File.Exists(PulledFile) ? File.ReadAllLines(PulledFile) : []; File.WriteAllLines(PulledFile, known.Where(k => k != pinned).Append(pinned)); } }
+
     public async Task<BuildDone> Build(BuildRequest r, Action<string> log, CancellationToken outer)
     {
+        if (r.Image is not null) return await Fetch(r, log, outer);
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(outer);
         _active[r.DeploymentId] = cts;
         cts.CancelAfter(TimeSpan.FromMinutes(45));
@@ -185,6 +216,11 @@ public sealed class Builder(Docker docker, string dataDir, Func<string, string, 
         var list = await Proc.Run("docker", ["images", "--filter", "label=adj.image", "--format", "{{.Repository}}:{{.Tag}}\t{{.CreatedAt}}"], ct: ct);
         foreach (var repo in list.Out.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => l.Split('\t')).Where(p => p.Length == 2).GroupBy(p => Docker.SplitImage(p[0]).Name))
             foreach (var stale in repo.OrderByDescending(p => p[1], StringComparer.Ordinal).Skip(hard ? 1 : 3).Where(p => !inUse.Contains(p[0]))) await docker.RemoveImage(stale[0], ct);
+        string[] pulled;
+        lock (_pulled) pulled = File.Exists(PulledFile) ? File.ReadAllLines(PulledFile) : [];
+        var old = pulled.Reverse().GroupBy(p => Docker.SplitImage(p).Name).SelectMany(g => g.Skip(hard ? 1 : 3)).Where(p => !inUse.Contains(p)).ToHashSet();
+        foreach (var p in old) await docker.RemoveImage(p, ct);
+        if (old.Count > 0) lock (_pulled) File.WriteAllLines(PulledFile, File.ReadAllLines(PulledFile).Where(p => !old.Contains(p)));
         await Proc.Run("docker", ["image", "prune", "-f"], ct: ct);
         await Proc.Run("docker", ["builder", "prune", "-f", "--max-used-space", hard ? "500MB" : "4GB"], TimeSpan.FromMinutes(5), ct: ct);
     }

@@ -27,7 +27,7 @@ case ${1:-test} in
   test)
     shift || true
     cd "$here" || exit 1
-    suites=("$@"); [ ${#suites[@]} -gt 0 ] || suites=(core access git secrets gateway platform restart recovery)
+    suites=("$@"); [ ${#suites[@]} -gt 0 ] || suites=(core access git images secrets gateway platform restart recovery)
     curl -sf http://127.0.0.1:7700/healthz >/dev/null || start || exit 1
     failed=0
     # platform changes fleet-wide settings and restart takes the server away, so each of those runs alone. recovery also wipes the data.

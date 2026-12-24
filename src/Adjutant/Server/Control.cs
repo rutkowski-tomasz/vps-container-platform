@@ -303,7 +303,7 @@ public sealed class Control : IAsyncDisposable
     /// <summary>Built images live where they were built. Before other nodes need one, get a copy to the control plane.</summary>
     public void EnsureImageBlob(Service s, IReadOnlyList<string> nodes)
     {
-        if (s.ActiveDeployment is not { } id || Store.Deployments.Find(id) is not { BuiltOn: { } origin, Image: { } image } d || nodes.All(n => n == origin)) return;
+        if (s.ActiveDeployment is not { } id || Store.Deployments.Find(id) is not { BuiltOn: { } origin, Image: { } image } d || !image.StartsWith("adj/", StringComparison.Ordinal) || nodes.All(n => n == origin)) return;
         if (File.Exists(Blobs.PathOf($"image-{d.Id}"))) return;
         lock (_exporting) if (!_exporting.Add(d.Id)) return;
         _ = Task.Run(async () =>

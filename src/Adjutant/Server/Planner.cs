@@ -100,7 +100,7 @@ public sealed partial class Planner(Store store, Vault vault, Hub hub)
         return new Workload
         {
             ServiceId = s.Id, Name = s.Name, Project = s.Project, Kind = s.Kind, DeploymentId = dep.Id,
-            Image = dep.Image ?? "", ImageBlob = dep.BuiltOn is not null && dep.BuiltOn != nodeId ? $"image-{dep.Id}" : null, Site = dep.Site,
+            Image = dep.Image ?? "", ImageBlob = dep.BuiltOn is not null && dep.BuiltOn != nodeId && dep.Image?.StartsWith("adj/", StringComparison.Ordinal) == true ? $"image-{dep.Id}" : null, Site = dep.Site,
             Compose = s.Kind == ServiceKind.Compose ? Unwrap(s, dep) : null,
             Port = s.Port ?? dep.DetectedPort, Command = command, Replicas = replicas, MemoryMb = s.MemoryMb, Cpu = s.Cpu, Env = env,
             Volumes = s.Volumes, Ports = s.Ports, Health = s.Health, HealthCommand = engine?.Health,

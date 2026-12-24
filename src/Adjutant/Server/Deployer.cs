@@ -111,10 +111,11 @@ public sealed class Deployer
 
             var place = _scheduler.Place(s);
             if (place.Overcommitted) { AppendLog(d.Id, "No server has comfortable room for this. Placing it on the least loaded one."); Overcommitted?.Invoke(s); }
-            var ready = d.Image is not null || d.Site is not null || s.Source.Type is SourceType.Image or SourceType.Compose;
+            var image = s.Source.Type == SourceType.Image ? s.Source.Image ?? throw new Refusal("The service has no image set.") : null;
+            if (d.Image is null && image?.Contains("@sha256:", StringComparison.Ordinal) == true) d = d with { Image = image };
+            var ready = d.Image is not null || d.Site is not null || s.Source.Type == SourceType.Compose;
             if (ready)
             {
-                if (d.Image is null && s.Source.Type == SourceType.Image) d = d with { Image = s.Source.Image ?? throw new Refusal("The service has no image set.") };
                 Roll(d, s, place.Nodes);
                 return;
             }
@@ -129,10 +130,10 @@ public sealed class Deployer
             var env = s.Env.Where(e => !e.Secret).Select(e => $"{e.Key}={_planner.Resolve(s, e.Value, builder, [])}").ToList();
             _hub.Send(builder, new BuildRequest
             {
-                DeploymentId = d.Id, ServiceId = s.Id, ServiceName = s.Name, Project = s.Project, Repo = s.Source.Repo, Ref = d.Ref ?? s.Source.Branch, Commit = d.Commit, RepoToken = token, UploadBlob = upload,
+                DeploymentId = d.Id, ServiceId = s.Id, ServiceName = s.Name, Project = s.Project, Image = image, Repo = s.Source.Repo, Ref = d.Ref ?? s.Source.Branch, Commit = d.Commit, RepoToken = token, UploadBlob = upload,
                 Path = s.Source.Path, Build = s.Build, Kind = s.Kind, Env = env, Export = _store.Nodes.Count > 1, /* a copy off the build node is what makes failover possible */ Registries = [.. _store.Settings.Registries.Select(r => r with { Password = _vault.Unseal(r.Password) })],
             });
-            AppendLog(d.Id, $"Building on {_store.Nodes.Find(builder)?.Name}");
+            if (image is null) AppendLog(d.Id, $"Building on {_store.Nodes.Find(builder)?.Name}");
             _ = next;
         }
     }
@@ -159,7 +160,7 @@ public sealed class Deployer
         d = _store.Deployments.Put(d with { Commit = b.Commit ?? d.Commit, CommitMessage = b.CommitMessage ?? d.CommitMessage, Detected = b.Detected ?? d.Detected, BuiltAt = DateTimeOffset.UtcNow });
         if (!b.Ok) { AppendLog(d.Id, b.Error ?? "Build failed."); Finish(d, DeployStatus.Failed, b.Error ?? "Build failed."); return; }
         if (_store.Services.Find(d.ServiceId) is not { } s) { Finish(d, DeployStatus.Cancelled, "The service was deleted."); return; }
-        AppendLog(d.Id, $"Built in {Text.Span(DateTimeOffset.UtcNow - (d.StartedAt ?? d.CreatedAt))}");
+        if (s.Source.Type != SourceType.Image) AppendLog(d.Id, $"Built in {Text.Span(DateTimeOffset.UtcNow - (d.StartedAt ?? d.CreatedAt))}");
         d = d with { Image = b.Image, Site = b.Site, DetectedPort = b.Port };
         // A repository can turn out to be a static site, or stop being one.
         var kind = b.Site is not null ? ServiceKind.Static : s.Kind == ServiceKind.Static ? ServiceKind.App : s.Kind;

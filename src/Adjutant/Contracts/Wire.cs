@@ -129,6 +129,8 @@ public sealed record BuildRequest : LinkMessage
     public required string ServiceId { get; init; }
     public required string ServiceName { get; init; }
     public required string Project { get; init; }
+    /// <summary>Nothing to build: find out which exact version this name stands for right now, and fetch it.</summary>
+    public string? Image { get; init; }
     public string? Repo { get; init; }
     public string? Ref { get; init; }
     public string? Commit { get; init; }
