@@ -27,13 +27,15 @@ case ${1:-test} in
   test)
     shift || true
     cd "$here" || exit 1
-    suites=("$@"); [ ${#suites[@]} -gt 0 ] || suites=(core access git platform)
+    suites=("$@"); [ ${#suites[@]} -gt 0 ] || suites=(core access git platform restart)
     curl -sf http://127.0.0.1:7700/healthz >/dev/null || start || exit 1
     failed=0
-    # restart.test.ts pulls the floor out from under everybody else, so it runs alone, last.
-    pids=(); for s in "${suites[@]}"; do timeout "${LIMIT:-300}" bun test "$s.test.ts" >"$ADJ_DATA/$s.log" 2>&1 & pids+=($!); done
-    for i in "${!suites[@]}"; do wait "${pids[$i]}" || failed=1; done
-    if [ $# -eq 0 ]; then suites+=(restart); timeout 300 bun test restart.test.ts >"$ADJ_DATA/restart.log" 2>&1 || failed=1; fi
+    # platform changes fleet-wide settings and restart takes the server away, so each of those runs alone.
+    together=(); alone=()
+    for s in "${suites[@]}"; do case $s in platform|restart) alone+=("$s") ;; *) together+=("$s") ;; esac; done
+    pids=(); for s in "${together[@]}"; do timeout "${LIMIT:-300}" bun test "$s.test.ts" >"$ADJ_DATA/$s.log" 2>&1 & pids+=($!); done
+    for p in "${pids[@]}"; do wait "$p" || failed=1; done
+    for s in "${alone[@]}"; do timeout "${LIMIT:-300}" bun test "$s.test.ts" >"$ADJ_DATA/$s.log" 2>&1 || failed=1; done
     for s in "${suites[@]}"; do echo "== $s"; grep -E "^\((pass|fail)\)|^error|^ *[0-9]+ (pass|fail)$|Received|Expected|timed out|^      [0-9a-z]" "$ADJ_DATA/$s.log" | cut -c1-400 | head -80; done
     exit $failed ;;
   *) echo "usage: $0 start|stop|restart|test [suite ...]"; exit 2 ;;

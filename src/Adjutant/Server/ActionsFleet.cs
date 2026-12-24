@@ -58,7 +58,7 @@ public sealed partial class Actions
             return $"Moving {Text.Plural(moved, "service")} off {n.Name}.{(stuck.Count > 0 ? $" Staying, because their data is there: {string.Join(", ", stuck.Select(s => $"{s.Project}/{s.Name}"))}." : "")}";
         }, fleet: true);
 
-        Add("node.remove", Risk.Destructive, "Remove a node. If Adjutant ordered it, the server is deleted at the provider and billing stops", A.RemoveNodeArgs, async (c, a) => { var n = _c.FindNode(a.Node); await _c.Fleet.Remove(n.Id, a.Force, c.Ct); return $"Removed {n.Name}."; }, fleet: true);
+        Add("node.remove", Risk.Destructive, "Remove a node. If Adjutant ordered it, the server is deleted at the provider and billing stops", A.RemoveNodeArgs, async (c, a) => { var n = _c.FindNode(a.Node); var warning = await _c.Fleet.Remove(n.Id, a.Force, c.Ct); return $"Removed {n.Name}.{(warning is null ? "" : " " + warning)}"; }, fleet: true);
 
         Add("node.prune", Risk.Write, "Reclaim disk: old images and build cache. Running services and data are not touched", A.NodeArgs, async (c, a) => { var n = _c.FindNode(a.Node); var r = await _c.Hub.Run(n.Id, new RunTask { TaskId = Ids.New("task"), Kind = "prune", TimeoutSeconds = 600 }, c.Ct); return $"{n.Name}: {r.Output}"; }, fleet: true);
 
@@ -156,6 +156,13 @@ public sealed partial class Actions
         }, fleet: true);
         Add("storage.set", Risk.Destructive, "Send backups to S3-compatible object storage", A.StorageArgs, async (c, a) =>
         {
+            if (a.Endpoint.Trim().Length == 0)
+            {
+                var now = _c.Store.Settings;
+                _c.Store.Save(now with { BackupTarget = null, Secrets = now.Secrets.Where(x => x.Key != "s3").ToDictionary() });
+                return "New backups stay on the control plane's disk. Older ones in object storage can no longer be restored from here.";
+            }
+            if (a.Bucket.Length == 0 || a.AccessKey.Length == 0 || a.SecretKey.Length == 0) throw new Refusal("Object storage needs bucket, accessKey and secretKey.");
             var target = new S3Settings { Endpoint = a.Endpoint, Bucket = a.Bucket, Region = a.Region, AccessKey = a.AccessKey, Prefix = a.Prefix.Trim('/') };
             await new S3(target, a.SecretKey).List(target.Prefix + "/", c.Ct); // prove it works before saving
             var s = _c.Store.Settings;

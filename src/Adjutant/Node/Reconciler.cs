@@ -15,7 +15,7 @@ namespace Adjutant.Node;
 /// </summary>
 public sealed class Reconciler(Docker docker, Runtimes runtimes, string dataDir, Func<string, string, CancellationToken, Task> fetchBlob)
 {
-    private const string SvcLabel = "adj.svc", HashLabel = "adj.hash", DepLabel = "adj.dep", GroupLabel = "adj.group";
+    private const string SvcLabel = "adj.svc", HashLabel = "adj.hash", DepLabel = "adj.dep", PortLabel = "adj.port", GroupLabel = "adj.group";
     private readonly string _specPath = Path.Combine(dataDir, "desired.json");
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _locks = new();
     private readonly ConcurrentDictionary<string, WorkloadStatus> _status = new();
@@ -142,6 +142,7 @@ public sealed class Reconciler(Docker docker, Runtimes runtimes, string dataDir,
     {
         var sb = new StringBuilder();
         void Add(string? s) => sb.Append(s).Append('\u001f');
+        Add(w.ServiceId); // names derive from this hash; a service recreated under the same name must not collide with the old one
         Add(w.Image); Add(w.Port?.ToString()); Add(w.Compose); Add(w.Project); Add(w.Name); Add(w.MemoryMb.ToString()); Add(w.Cpu.ToString("0.###"));
         foreach (var c in w.Command) Add(c);
         Add("|");
@@ -189,9 +190,17 @@ public sealed class Reconciler(Docker docker, Runtimes runtimes, string dataDir,
         var running = current.Where(c => c.State == "running").ToList();
         if (running.Count >= w.Replicas && old.Count == 0)
         {
-            var had = rt.Endpoints;
-            var live0 = await Publish(w, [.. running.Take(w.Replicas)], ct);
-            foreach (var extra in current.Except(running.Take(w.Replicas))) await Retire(had, extra, ct);
+            var live0 = await Publish(w, running, ct);
+            // Too many: after scaling down, or because a restart was cut short. Keep healthy ones, whichever they are.
+            if (running.Count > w.Replicas && live0 >= w.Replicas)
+            {
+                var had = rt.Endpoints;
+                var keep = had.Take(w.Replicas).ToArray();
+                rt.Endpoints = keep;
+                live0 = keep.Length;
+                foreach (var extra in running.Where(c => keep.All(k => k.ContainerId != c.Id))) await Retire(had, extra, ct);
+            }
+            foreach (var dead in current.Except(running)) await docker.Remove(dead.Id, ct);
             return live0 == w.Replicas ? Status(w, RunState.Running, live0, serving: w.DeploymentId, restarts: CrashCount(w.ServiceId)) : Status(w, live0 > 0 ? RunState.Degraded : RunState.Starting, live0, serving: w.DeploymentId, restarts: CrashCount(w.ServiceId));
         }
 
@@ -203,7 +212,15 @@ public sealed class Reconciler(Docker docker, Runtimes runtimes, string dataDir,
         // Two containers must not share a data directory or a host port, so those releases swap instead of overlap.
         var exclusive = w.Volumes.Count > 0 || w.Ports.Count > 0;
         var stoppedOld = new List<DkContainer>();
-        if (exclusive) foreach (var c in old.Where(c => c.State == "running")) { rt.Endpoints = [.. rt.Endpoints.Where(e => e.ContainerId != c.Id)]; await docker.Stop(c.Id, 30, ct); stoppedOld.Add(c); }
+        if (exclusive) foreach (var c in old)
+            {
+                stoppedOld.Add(c); // also ones a rollout that was cut short had stopped already
+                if (c.State != "running") continue;
+                rt.Endpoints = [.. rt.Endpoints.Where(e => e.ContainerId != c.Id)];
+                await docker.Stop(c.Id, 30, ct);
+            }
+        // This process just started and finds a rollout half done: the previous release goes on serving meanwhile.
+        else if (rt.Endpoints.Length == 0) await Publish(w, old, ct, proven: true);
 
         var fresh = new List<string>();
         try
@@ -216,7 +233,8 @@ public sealed class Reconciler(Docker docker, Runtimes runtimes, string dataDir,
                 if (existing is not null) { await docker.Remove(existing.Id, ct); }
                 fresh.Add(await StartContainer(w, hash, name, ct));
             }
-            foreach (var id in fresh) await WaitHealthy(w, id, ct);
+            var serving = rt.Endpoints.Select(e => e.ContainerId).ToHashSet();
+            foreach (var id in fresh.Concat(current.Where(c => c.State == "running" && !serving.Contains(c.Id)).Select(c => c.Id)).ToList()) { if (!fresh.Contains(id)) fresh.Add(id); await WaitHealthy(w, id, ct); }
         }
         catch (Exception e) when (e is RolloutFailed or DockerException)
         {
@@ -280,7 +298,7 @@ public sealed class Reconciler(Docker docker, Runtimes runtimes, string dataDir,
             Hostname = w.Name,
             Cmd = w.Command.Count > 0 ? [.. w.Command] : null,
             Env = env,
-            Labels = new() { [SvcLabel] = w.ServiceId, [HashLabel] = hash, [DepLabel] = w.DeploymentId, ["adj.name"] = $"{w.Project}/{w.Name}" },
+            Labels = new() { [SvcLabel] = w.ServiceId, [HashLabel] = hash, [DepLabel] = w.DeploymentId, ["adj.name"] = $"{w.Project}/{w.Name}", [PortLabel] = w.Port?.ToString() ?? "" },
             ExposedPorts = w.Ports.Count == 0 ? null : w.Ports.ToDictionary(p => $"{p.Container}/{p.Protocol}", _ => obj),
             StopTimeout = 30,
             HostConfig = new DkHostConfig
@@ -370,7 +388,8 @@ public sealed class Reconciler(Docker docker, Runtimes runtimes, string dataDir,
     }
 
     /// <summary>Points the edge at these containers. Known healthy ones keep their counters.</summary>
-    private async Task<int> Publish(Workload w, IReadOnlyCollection<DkContainer> containers, CancellationToken ct)
+    /// <param name="proven">Skip the check: these served before, and the check at hand belongs to a newer release.</param>
+    private async Task<int> Publish(Workload w, IReadOnlyCollection<DkContainer> containers, CancellationToken ct, bool proven = false)
     {
         var rt = runtimes.For(w.ServiceId);
         var known = rt.Endpoints;
@@ -382,8 +401,8 @@ public sealed class Reconciler(Docker docker, Runtimes runtimes, string dataDir,
             var info = await docker.Inspect(c.Id, ct);
             var ip = info.NetworkSettings?.Networks?.Values.Select(n => n.IPAddress).FirstOrDefault(a => !string.IsNullOrEmpty(a));
             if (ip is null) continue;
-            var (ok, _) = await CheckOnce(w, info, TimeSpan.FromHours(1), ct);
-            if (ok) next.Add(new Backend(c.Id, null, ip, PortOf(w, info) ?? 0));
+            var ok = proven || (await CheckOnce(w, info, TimeSpan.FromHours(1), ct)).Ok;
+            if (ok) next.Add(new Backend(c.Id, null, ip, int.TryParse(c.Labels.GetValueOrDefault(PortLabel), out var own) ? own : PortOf(w, info) ?? 0));
             else _ = Task.Delay(2000, ct).ContinueWith(_ => Kick(w.ServiceId), TaskScheduler.Default); // restarting: look again shortly
         }
         rt.Endpoints = [.. next];
@@ -473,6 +492,13 @@ public sealed class Reconciler(Docker docker, Runtimes runtimes, string dataDir,
     private async Task<Proc.Result> Compose(Workload w, IEnumerable<string> args, TimeSpan timeout, CancellationToken ct) =>
         await Proc.Run("docker", ["compose", "-p", StackName(w.ServiceId), "-f", "compose.json", .. args], timeout, StackDir(w.ServiceId), ct: ct);
 
+    /// <summary>Compose prints warnings about every unset variable before the one line that matters.</summary>
+    private static string Complaint(string output)
+    {
+        var lines = output.Split('\n').Where(l => l.Trim().Length > 0 && !l.Contains("level=warning", StringComparison.Ordinal)).ToList();
+        return (lines.Count > 0 ? string.Join('\n', lines) : output).Trim();
+    }
+
     private async Task<WorkloadStatus> ApplyCompose(Workload w, CancellationToken ct)
     {
         var rt = runtimes.For(w.ServiceId);
@@ -504,7 +530,7 @@ public sealed class Reconciler(Docker docker, Runtimes runtimes, string dataDir,
             if (!up.Ok)
             {
                 _failed[w.ServiceId] = hash;
-                return Status(w, RunState.Failed, 0, Text.Tail((up.Err + up.Out).Trim(), 600), serving: known.Length > 0 ? rt.Serving : null);
+                return Status(w, RunState.Failed, 0, Text.Tail(Complaint(up.Err + up.Out), 600), serving: known.Length > 0 ? rt.Serving : null);
             }
             Files.WritePrivate(applied, hash);
             _failed.TryRemove(w.ServiceId, out _);

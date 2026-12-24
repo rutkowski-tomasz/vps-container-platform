@@ -18,6 +18,7 @@ public sealed class Control : IAsyncDisposable
 {
     private readonly CancellationTokenSource _stop = new();
     private readonly SemaphoreSlim _acmeWork = new(1, 1);
+    private volatile bool _domainsAgain;
     private readonly Timer _domains;
     private readonly HashSet<string> _exporting = [];
 
@@ -150,7 +151,9 @@ public sealed class Control : IAsyncDisposable
 
     private async Task ArrangeDomains()
     {
-        if (!await _acmeWork.WaitAsync(0)) return;
+        // Issuing can take minutes. A change made meanwhile must not be lost.
+        if (!await _acmeWork.WaitAsync(0)) { _domainsAgain = true; return; }
+        _domainsAgain = false;
         try
         {
             var settings = Store.Settings;
@@ -168,7 +171,7 @@ public sealed class Control : IAsyncDisposable
             await Acme.Sweep(_stop.Token);
         }
         catch (Exception e) when (e is not OperationCanceledException) { Log.Error("domains", "sweep", e); }
-        finally { _acmeWork.Release(); }
+        finally { _acmeWork.Release(); if (_domainsAgain && !_stop.IsCancellationRequested) _domains.Change(500, Timeout.Infinite); }
     }
 
     // ── Lookup ──────────────────────────────────────────────────────────────

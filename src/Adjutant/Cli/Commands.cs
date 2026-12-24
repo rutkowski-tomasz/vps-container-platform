@@ -269,6 +269,8 @@ public static class Commands
     {
         var name = Option(args, "--name");
         var project = Option(args, "--project") ?? "main";
+        var domain = Option(args, "--domain");
+        if (args.FirstOrDefault(a => a.StartsWith('-')) is { } odd) throw new Refusal($"adj up does not know {odd}. It takes a folder, --name, --project and --domain.");
         var dir = Path.GetFullPath(args.FirstOrDefault() ?? ".");
         if (!Directory.Exists(dir)) throw new Refusal($"There is no folder {dir}.");
         name = Ids.Slug(name ?? Path.GetFileName(dir.TrimEnd('/')));
@@ -282,7 +284,13 @@ public static class Commands
             var up = JsonNode.Parse(await res.Content.ReadAsStringAsync());
             if (!res.IsSuccessStatusCode) throw new Refusal(up?["error"]?.GetValue<string>() ?? "The upload failed.");
             var exists = (await r.Data("service.list", new() { ["project"] = project }))?.AsArray().Any(s => s!["name"]!.GetValue<string>() == name) == true;
-            if (!exists) await r.Data("service.create", new() { ["name"] = name, ["project"] = project, ["upload"] = true, ["deploy"] = false });
+            if (!exists)
+            {
+                var create = new JsonObject { ["name"] = name, ["project"] = project, ["upload"] = true, ["deploy"] = false };
+                if (domain is not null) create["domain"] = domain;
+                await r.Data("service.create", create);
+            }
+            else if (domain is not null) await r.Data("domain.add", new() { ["service"] = $"{project}/{name}", ["host"] = domain });
             return await Print(r, "service.deploy", new() { ["service"] = $"{project}/{name}", ["upload"] = up!["upload"]!.GetValue<string>() }, json);
         }
         finally { File.Delete(tmp); }
@@ -295,7 +303,7 @@ public static class Commands
         var git = await Git(dir);
         if (git is not null) files = git;
         else files = Directory.EnumerateFiles(dir, "*", new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.None, IgnoreInaccessible = true })
-            .Select(f => Path.GetRelativePath(dir, f)).Where(f => !f.Split('/').Any(p => p is ".git" or "node_modules" or "bin" or "obj" or ".venv" or "__pycache__" or ".next" or "target" or ".DS_Store"));
+            .Select(f => Path.GetRelativePath(dir, f)).Where(f => !f.Split('/').Any(p => p is ".git" or "node_modules" or "bin" or "obj" or ".venv" or "__pycache__" or ".next" or "target" or ".DS_Store") && !PrivateEnv(Path.GetFileName(f)));
         var count = 0;
         await using (var f = File.Create(target))
         await using (var gz = new GZipStream(f, CompressionLevel.Fastest))
@@ -309,6 +317,9 @@ public static class Commands
             }
         return (count, new FileInfo(target).Length);
     }
+
+    /// <summary>.env files hold secrets and belong in env settings. Only a repository that tracks one on purpose uploads it.</summary>
+    private static bool PrivateEnv(string file) => file == ".env" || file.StartsWith(".env.", StringComparison.Ordinal) && !file.EndsWith(".example", StringComparison.Ordinal) && !file.EndsWith(".sample", StringComparison.Ordinal);
 
     private static async Task<List<string>?> Git(string dir)
     {

@@ -144,6 +144,10 @@ public static partial class ComposeImporter
                     Address(key[(key.IndexOf('_', 8) + 1)..], name, value is { Length: > 0 } && value[0] == '/' ? value : null);
         }
 
+        // ${NAME:-default} gives NAME that value for the whole stack, also where it is written without the default.
+        foreach (Match m in Variable().Matches(yaml))
+            if (m.Groups[2].Value == "-" && m.Groups[3].Value is { Length: > 0 } fallback && !fallback.Contains('$') && !m.Groups[1].Value.StartsWith("SERVICE_", StringComparison.Ordinal) && (m.Index == 0 || yaml[m.Index - 1] != '$')) Put(m.Groups[1].Value, fallback, false);
+
         // References anywhere: passwords, users, keys, and hostnames used by a neighbour.
         foreach (var m in Variable().Matches(yaml).DistinctBy(m => m.Groups[1].Value))
         {
@@ -245,10 +249,25 @@ public static class ComposeRenderer
                 svc["volumes"] = next;
             }
         }
+        // Catalogue templates use named volumes and networks without declaring them; Compose insists on a declaration.
+        foreach (var kind in new[] { "volumes", "networks" })
+        {
+            var used = ((JsonObject)root["services"]!).SelectMany(x => kind == "volumes" ? VolumeNames(x.Value!["volumes"]) : NetworkNames(x.Value!["networks"])).Distinct().ToList();
+            if (used.Count == 0) continue;
+            if (root[kind] is not JsonObject declared) root[kind] = declared = [];
+            foreach (var n in used) if (!declared.ContainsKey(n) && !(kind == "networks" && n == "default")) declared[n] = new JsonObject();
+        }
         var env = new JsonObject();
         foreach (var e in s.Env) env[e.Key] = vault.Unseal(e.Value);
         return new JsonObject { ["compose"] = root, ["env"] = env, ["files"] = files }.ToJsonString();
     }
+
+    private static IEnumerable<string> VolumeNames(JsonNode? volumes) =>
+        (volumes as JsonArray ?? []).Select(v => v is JsonObject o ? o["type"]?.ToString() is null or "volume" ? o["source"]?.ToString() : null : v?.ToString().Split(':') is { Length: > 1 } p && Named(p[0]) ? p[0] : null).OfType<string>();
+
+    private static IEnumerable<string> NetworkNames(JsonNode? networks) => networks is JsonObject o ? o.Select(x => x.Key) : (networks as JsonArray ?? []).Select(n => n?.ToString()).OfType<string>();
+
+    private static bool Named(string source) => source.Length > 0 && char.IsAsciiLetterOrDigit(source[0]);
 
     /// <summary>Relative binds live in the stack's own folder; inline `content` becomes a real file there.</summary>
     private static JsonNode? Mount(JsonNode? v, JsonObject files)
@@ -271,6 +290,8 @@ public static class ComposeRenderer
             files[rel] = null;
             return $"./{rel}:{string.Join(':', p[1..])}";
         }
+        // "data/:/var/lib/x" is written for a named volume, but a slash is not allowed in one.
+        if (v is JsonValue && v.ToString().Split(':') is { Length: >= 2 } q && Named(q[0]) && q[0].Contains('/')) return $"{q[0].Trim('/').Replace('/', '-')}:{string.Join(':', q[1..])}";
         return v;
     }
 }

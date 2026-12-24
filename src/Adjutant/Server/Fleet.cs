@@ -107,8 +107,10 @@ public sealed class Fleet(Store store, Vault vault, Hub hub, Planner planner, Sc
         return (here.Count - stuck.Count, stuck);
     }
 
-    public async Task Remove(string nodeId, bool force, CancellationToken ct)
+    /// <returns>A warning when the server itself could not be deleted.</returns>
+    public async Task<string?> Remove(string nodeId, bool force, CancellationToken ct)
     {
+        string? warning = null;
         var node = store.Nodes.Get(nodeId);
         if (node.Local) throw new Refusal("This node runs the control plane, so it cannot be removed.", 409);
         var here = store.Services.All.Where(s => s.Placement.Contains(nodeId)).ToList();
@@ -118,13 +120,19 @@ public sealed class Fleet(Store store, Vault vault, Hub hub, Planner planner, Sc
         if (node.ProviderId is { } pid)
         {
             store.Nodes.Edit(nodeId, n => n with { Status = NodeStatus.Deleting });
-            await Cloud(node.Provider).Delete(pid, ct);
+            try { await Cloud(node.Provider).Delete(pid, ct); }
+            catch (Refusal e) when (force || e.Message.Contains("answered 404", StringComparison.Ordinal))
+            {
+                if (!e.Message.Contains("answered 404", StringComparison.Ordinal)) warning = $"The server itself could not be deleted and is still billed: {e.Message} Delete {pid} in the {node.Provider} console.";
+            }
+            catch { store.Nodes.Edit(nodeId, n => n with { Status = node.Status }); throw; }
         }
         store.Nodes.Remove(nodeId);
         foreach (var kind in new[] { "offline", "disk", "memory", "cpu" }) watch.Close(kind, nodeId);
         metrics.Forget(nodeId);
         planner.PushNow();
-        Said?.Invoke("removed", $"{node.Name} left the fleet{(node.MonthlyCost > 0 ? $", saving {Text.Money(node.MonthlyCost, "EUR")} a month" : "")}.");
+        Said?.Invoke("removed", $"{node.Name} left the fleet{(node.MonthlyCost > 0 && warning is null ? $", saving {Text.Money(node.MonthlyCost, "EUR")} a month" : "")}.");
+        return warning;
     }
 
     // ── Minute tick: failover and autoscaling ───────────────────────────────
