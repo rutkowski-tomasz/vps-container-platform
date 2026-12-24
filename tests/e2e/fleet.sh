@@ -10,7 +10,7 @@ bin=${ADJ_BIN:-$here/../../artifacts/adj}
 images="traefik/whoami:latest node:22-alpine postgres:17-alpine"
 work=${TMPDIR:-/tmp}/adj-fleet
 
-down() { docker rm -fv vps1 vps2 vps3 >/dev/null 2>&1 || true; docker network rm adj-fleet >/dev/null 2>&1 || true; rm -rf "$work"; }
+down() { docker rm -fv vps1 vps2 vps3 adj-registry >/dev/null 2>&1 || true; docker network rm adj-fleet >/dev/null 2>&1 || true; rm -rf "$work"; }
 
 up() {
   down; mkdir -p "$work"
@@ -18,12 +18,16 @@ up() {
   if [ -n "${PROXY_CA:-}" ]; then cp "$PROXY_CA" "$work/image/ca.crt"; else : > "$work/image/ca.crt"; fi
   docker build -q --network host --build-arg http_proxy="${HTTPS_PROXY:-}" --build-arg https_proxy="${HTTPS_PROXY:-}" -t adj-vps "$work/image" >/dev/null
   docker network create --subnet 172.31.7.0/24 adj-fleet >/dev/null
-  for i in $images; do docker image inspect "$i" >/dev/null 2>&1 || docker pull -q "$i" >/dev/null; done
-  docker save $images -o "$work/images.tar"
+  # The servers see a registry mirror with just these images, so nothing depends on the internet or its rate limits.
+  docker run -d --name adj-registry --network adj-fleet --ip 172.31.7.5 -p 127.0.0.1:5007:5000 registry:3 >/dev/null
+  for i in $images; do
+    docker image inspect "$i" >/dev/null 2>&1 || docker pull -q "$i" >/dev/null
+    case $i in */*) to=$i ;; *) to=library/$i ;; esac
+    docker tag "$i" "127.0.0.1:5007/$to"; docker push -q "127.0.0.1:5007/$to" >/dev/null; docker rmi "127.0.0.1:5007/$to" >/dev/null
+  done
   for n in 1 2 3; do (
-    docker run -d --name "vps$n" --hostname "vps$n" --network adj-fleet --ip "172.31.7.1$n" --privileged --cgroupns=private --tmpfs /run --tmpfs /run/lock -v "$work/images.tar:/images.tar:ro" adj-vps >/dev/null
+    docker run -d --name "vps$n" --hostname "vps$n" --network adj-fleet --ip "172.31.7.1$n" --privileged --cgroupns=private --tmpfs /run --tmpfs /run/lock adj-vps >/dev/null
     for _ in $(seq 60); do docker exec "vps$n" docker info >/dev/null 2>&1 && break; sleep .5; done
-    docker exec "vps$n" docker load -q -i /images.tar >/dev/null
   ) & done; wait
   docker cp -q "$bin" vps1:/usr/local/bin/adj
   docker exec vps1 adj install server

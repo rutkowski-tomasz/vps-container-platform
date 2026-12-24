@@ -9,6 +9,7 @@ RUN if [ -s /usr/local/share/ca-certificates/ca.crt ]; then sed -i 's|http://|ht
  && rm -rf /var/lib/apt/lists/* /lib/systemd/system/multi-user.target.wants/getty.target
 COPY --from=docker /usr/local/bin/ /usr/local/bin/
 COPY --from=docker /usr/local/libexec/docker /usr/local/libexec/docker
+COPY daemon.json /etc/docker/daemon.json
 COPY docker.service /etc/systemd/system/docker.service
 RUN systemctl enable docker 2>/dev/null
 VOLUME /var/lib/docker

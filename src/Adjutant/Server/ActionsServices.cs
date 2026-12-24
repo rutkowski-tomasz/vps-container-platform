@@ -286,7 +286,7 @@ public sealed partial class Actions
     private Service Merge(Service s, ServiceFields a)
     {
         static int Between(int v, int lo, int hi, string what) => v >= lo && v <= hi ? v : throw new Refusal($"{what} must be between {lo} and {hi}.");
-        if (a.Port is { } p) s = s with { Port = Between(p, 1, 65535, "port") };
+        if (a.Port is { } p) s = s with { Port = Between(p, 0, 65535, "port") };
         if (a.MemoryMb is { } m) s = s with { MemoryMb = Between(m, 16, 1 << 20, "memoryMb") };
         if (a.Cpu is { } cpu) s = s with { Cpu = cpu is > 0 and <= 256 ? cpu : throw new Refusal("cpu must be above 0.") };
         if (a.Replicas is { } r) s = s with { Replicas = Between(r, 1, 20, "replicas") };
@@ -315,7 +315,7 @@ public sealed partial class Actions
         if (after.ActiveDeployment is not null && (after.Replicas != before.Replicas || after.Node != before.Node))
         {
             var place = _c.Scheduler.Place(after);
-            _c.Store.Services.Edit(after.Id, x => x with { Placement = place.Nodes });
+            _c.Store.Services.Edit(after.Id, x => _c.Planner.Moved(x, place.Nodes));
             _c.EnsureImageBlob(after, place.Nodes);
         }
         _c.Planner.Push();

@@ -276,8 +276,8 @@ public sealed class Assistant
         return await WithService(x, (y, s) =>
         {
             var args = Ref(s);
-            var branch = Regex.Match(x.Text, @"\b(branch|tag|ref) (?<b>[\w./-]+)|\b(?<b>[\w./-]+) branch\b");
-            if (branch.Success && branch.Groups["b"].Value != "the") args["ref"] = branch.Groups["b"].Value;
+            var branch = Regex.Match(x.Text, @"\b(branch|tag|ref) (?<b>[\w./-]+)|\b(?!(?:from|the|a|my|its|this|that)\b)(?<b>[\w./-]+) branch\b");
+            if (branch.Success) args["ref"] = branch.Groups["b"].Value;
             return Do(y, "service.deploy", args, $"release {s.Name}", $"Releasing {s.Name}. The current release serves until the new one is healthy.");
         });
     }

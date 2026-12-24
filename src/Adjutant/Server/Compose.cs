@@ -102,7 +102,8 @@ public static partial class ComposeImporter
 {
     public sealed record Result(IReadOnlyList<EnvVar> Env, IReadOnlyList<Domain> Domains, IReadOnlyList<string> Services, IReadOnlyList<string> Required);
 
-    [GeneratedRegex(@"\$\{?([A-Za-z_][A-Za-z0-9_]*)(?::?([-?])([^}]*))?\}?")] private static partial Regex Variable();
+    /// <summary>$NAME, ${NAME}, ${NAME:-default} and ${NAME:?default}, where a default may refer to others.</summary>
+    [GeneratedRegex(@"\$(?:\{(?<n>[A-Za-z_][A-Za-z0-9_]*)(?::?(?<op>[-?])(?<d>(?:[^{}]|\{[^{}]*\})*))?\}|(?<n>[A-Za-z_][A-Za-z0-9_]*))")] private static partial Regex Variable();
 
     public static Result Import(string yaml, string stack, string baseDomain, int? headerPort, Vault vault, IReadOnlyList<EnvVar>? existing = null)
     {
@@ -145,13 +146,14 @@ public static partial class ComposeImporter
         }
 
         // ${NAME:-default} gives NAME that value for the whole stack, also where it is written without the default.
-        foreach (Match m in Variable().Matches(yaml))
-            if (m.Groups[2].Value == "-" && m.Groups[3].Value is { Length: > 0 } fallback && !fallback.Contains('$') && !m.Groups[1].Value.StartsWith("SERVICE_", StringComparison.Ordinal) && (m.Index == 0 || yaml[m.Index - 1] != '$')) Put(m.Groups[1].Value, fallback, false);
+        var used = Variable().Matches(yaml).Where(m => m.Index == 0 || yaml[m.Index - 1] != '$').Select(m => (Key: m.Groups["n"].Value, Op: m.Groups["op"].Value, Default: m.Groups["d"].Value)).ToList();
+        used.AddRange(used.SelectMany(u => Variable().Matches(u.Default)).Select(m => (m.Groups["n"].Value, m.Groups["op"].Value, m.Groups["d"].Value)).ToList());
+        foreach (var (key, op, fallback) in used)
+            if (op == "-" && fallback.Length > 0 && !fallback.Contains('$') && !key.StartsWith("SERVICE_", StringComparison.Ordinal)) Put(key, fallback, false);
 
         // References anywhere: passwords, users, keys, and hostnames used by a neighbour.
-        foreach (var m in Variable().Matches(yaml).DistinctBy(m => m.Groups[1].Value))
+        foreach (var (key, op, fallback) in used.DistinctBy(u => u.Key))
         {
-            var key = m.Groups[1].Value;
             if (key.StartsWith("SERVICE_URL_", StringComparison.Ordinal) || key.StartsWith("SERVICE_FQDN_", StringComparison.Ordinal)) { Address(key[(key.IndexOf('_', 8) + 1)..], null, null); continue; }
             if (key.StartsWith("SERVICE_", StringComparison.Ordinal))
             {
@@ -159,7 +161,13 @@ public static partial class ComposeImporter
                 if (value is not null) Put(key, value, !key.StartsWith("SERVICE_USER", StringComparison.Ordinal));
                 else if (!env.ContainsKey(key)) { Put(key, "", false); required.Add(key); }
             }
-            else if (m.Groups[2].Value == "?") { Put(key, m.Groups[3].Value, false); if (m.Groups[3].Value.Length == 0) required.Add(key); }
+            else if (op == "?" && !fallback.Contains('$')) { Put(key, fallback, false); if (fallback.Length == 0) required.Add(key); }
+        }
+        // Defaults made of other values, now that those exist.
+        foreach (var (key, _, fallback) in used.Where(u => u.Default.Contains('$') && !u.Key.StartsWith("SERVICE_", StringComparison.Ordinal)))
+        {
+            var secret = false;
+            Put(key, Variable().Replace(fallback, m => { var e = env.GetValueOrDefault(m.Groups["n"].Value); secret |= e?.Secret == true; return e is null ? "" : vault.Unseal(e.Value); }), secret);
         }
         // Nothing declared an address: expose the first service that has a known port.
         if (domains.Count == 0 && headerPort is { } hp && services.FirstOrDefault(s => FirstPort(s.Value) is not null || services.Count == 1) is { Key: { } only }) domains.Add(new Domain { Host = $"{stack}.{baseDomain}", Port = hp, ComposeService = only, Generated = true });

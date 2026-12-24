@@ -13,6 +13,9 @@ public sealed class Backend(string containerId, string? group, string address, i
     public int Port => port;
     public int InFlight;
     public long BadUntil;
+    /// <summary>When bytes last passed through a tunnel from another node; requests in there cannot be counted exactly.</summary>
+    public long LastByte;
+    public bool Busy => Volatile.Read(ref InFlight) > 0 || Stopwatch.GetElapsedTime(Volatile.Read(ref LastByte)) < TimeSpan.FromMilliseconds(250);
 
     private readonly ConcurrentDictionary<int, string> _prefixes = new();
     public string Prefix(int? overridePort) => _prefixes.GetOrAdd(overridePort ?? port, static (p, a) => $"http://{a}:{p}", address);
@@ -95,13 +98,13 @@ public sealed class ServiceRuntime(string id)
     private int _holding;
 
     /// <summary>Between two containers there can be a moment with none. Holding the request beats showing an error.</summary>
-    public async Task<bool> Hold(TimeSpan atMost, CancellationToken ct)
+    public async Task<bool> Hold(TimeSpan atMost, CancellationToken ct, bool files = false)
     {
         if (Interlocked.Increment(ref _holding) > 1000) { Interlocked.Decrement(ref _holding); return false; }
         try
         {
             var start = Stopwatch.GetTimestamp();
-            while (Endpoints.Length == 0)
+            while (files ? Serving is null : Endpoints.Length == 0)
             {
                 if (State is RunState.Stopped or RunState.Failed || Stopwatch.GetElapsedTime(start) > atMost) return false;
                 await Task.Delay(40, ct);

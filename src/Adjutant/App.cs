@@ -27,6 +27,7 @@ public static class App
         var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { ContentRootPath = "/" });
         builder.Logging.ClearProviders();
         builder.Services.AddHttpForwarder();
+        builder.Services.Configure<Microsoft.Extensions.Hosting.HostOptions>(h => h.ShutdownTimeout = TimeSpan.FromSeconds(12)); // for requests in flight
         builder.WebHost.UseKestrelHttpsConfiguration();
         CertStore? certs = null;
         var inherited = Systemd.Sockets();
@@ -71,10 +72,14 @@ public static class App
         edge.Certs.SetFallback(identity);
         certs = edge.Certs;
         node.AttachEdge(edge);
+        node.Quit = app.Lifetime.StopApplication;
+        if (inherited.TryGetValue("link", out var link)) node.LinkSocket = new System.Net.Sockets.SafeSocketHandle((nint)link, true);
 
         app.UseWebSockets(new WebSocketOptions { KeepAliveInterval = TimeSpan.FromSeconds(20), KeepAliveTimeout = TimeSpan.FromSeconds(20) });
         app.Run(async ctx =>
         {
+            // Open WebSockets would hold up a restart until the timeout; their clients reconnect anyway.
+            if (ctx.WebSockets.IsWebSocketRequest) ctx.RequestAborted = CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted, app.Lifetime.ApplicationStopping).Token;
             if (panel is not null && ctx.Connection.LocalPort == o.Panel) { await panel.Handle(ctx); return; }
             if (await edge.Handle(ctx)) return;
             if (panel is not null) await panel.Handle(ctx);

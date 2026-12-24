@@ -10,13 +10,14 @@ public static class Install
         Description=Adjutant {(mode == "server" ? "control plane" : "node agent")}
         After=network-online.target docker.service
         Wants=network-online.target docker.service
+        StartLimitIntervalSec=0
 
         [Service]
         Type=notify
         ExecStart=/usr/local/bin/adj {mode} --data {dataDir}
-        Sockets=adjutant-http.socket adjutant-https.socket{(mode == "server" ? " adjutant-panel.socket" : "")}
+        Sockets=adjutant-http.socket adjutant-https.socket adjutant-link.socket{(mode == "server" ? " adjutant-panel.socket" : "")}
         Restart=always
-        RestartSec=1
+        RestartSec=200ms
         WatchdogSec=90
         TimeoutStopSec=25
         LimitNOFILE=1048576
@@ -28,6 +29,7 @@ public static class Install
         ProtectSystem=full
         ReadWritePaths=/usr/local/bin {dataDir}
         ProtectHome=yes
+        Environment=HOME={dataDir} DOCKER_CONFIG={dataDir}/docker
         ProtectKernelTunables=yes
         ProtectKernelModules=yes
         ProtectClock=yes
@@ -63,7 +65,7 @@ public static class Install
         if (!Directory.Exists("/run/systemd/system")) { Console.Error.WriteLine($"This system does not use systemd. Run `adj {mode} --data {dataDir}` under your own supervisor."); return 1; }
         Directory.CreateDirectory(dataDir);
         File.WriteAllText($"{Units}/adjutant.service", Service(mode, dataDir));
-        var sockets = new List<(string, int)> { ("http", 80), ("https", 443) };
+        var sockets = new List<(string, int)> { ("http", 80), ("https", 443), ("link", 7443) };
         if (mode == "server") sockets.Add(("panel", 7700));
         foreach (var (name, port) in sockets) File.WriteAllText($"{Units}/adjutant-{name}.socket", Socket(name, port));
         foreach (var args in new string[][] { ["daemon-reload"], ["enable", .. sockets.Select(s => $"adjutant-{s.Item1}.socket"), "adjutant.service"], ["restart", .. sockets.Select(s => $"adjutant-{s.Item1}.socket")], ["restart", "adjutant.service"] })
