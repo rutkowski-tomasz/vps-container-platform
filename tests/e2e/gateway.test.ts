@@ -30,6 +30,19 @@ test("one client may ask so many times a minute, and other addresses are not aff
   expect(await status(host, "wrong")).toBe(401);
 }, T);
 
+test("the control room answers under its own name, for people, agents and live updates", async () => {
+  const name = "control.gw.localhost", token = readFileSync(`${DATA}/local-token`, "utf8").trim();
+  await call("settings.update", { panelHost: name });
+  const state = await until("the name", async () => { const r = await edge(name, "/api/auth/state"); return r.status === 200 && r; });
+  expect(await (state as Response).json()).toHaveProperty("needsSetup");
+  const ask = (auth: string) => edge(name, "/mcp", { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream", authorization: auth }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) });
+  expect((await ask("Bearer adj_wrong")).status).toBe(401);
+  expect(await (await ask(`Bearer ${token}`)).text()).toContain("service_deploy");
+  const base = new URL(process.env.ADJ_EDGE ?? "http://127.0.0.1:8080"), live = new WebSocket(`ws://${base.host}/api/live`, { headers: { host: name, authorization: `Bearer ${token}`, origin: `http://${name}` } } as any);
+  expect(await new Promise((ok, no) => { live.onmessage = (m) => ok(String(m.data).length > 2); live.onerror = () => no(new Error("no live updates")); })).toBe(true);
+  live.close(); await call("settings.update", { panelHost: "" });
+}, T);
+
 // ── Two-step sign-in ────────────────────────────────────────────────────────
 
 const base32 = (s: string) => { let bits = ""; for (const c of s) bits += "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567".indexOf(c).toString(2).padStart(5, "0"); return Buffer.from(bits.match(/.{8}/g)!.map(b => parseInt(b, 2))); };

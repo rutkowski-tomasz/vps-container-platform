@@ -65,14 +65,28 @@ public static class Install
         File.WriteAllText($"{Units}/adjutant.service", Service(mode, dataDir));
         var sockets = new List<(string, int)> { ("http", 80), ("https", 443) };
         if (mode == "server") sockets.Add(("panel", 7700));
-        foreach (var (name, port) in sockets) File.WriteAllText($"{Units}/adjutant-{name}.socket", Socket(name, port));
-        foreach (var args in new string[][] { ["daemon-reload"], ["enable", .. sockets.Select(s => $"adjutant-{s.Item1}.socket"), "adjutant.service"], ["restart", .. sockets.Select(s => $"adjutant-{s.Item1}.socket")], ["restart", "adjutant.service"] })
+        var units = sockets.Select(x => $"adjutant-{x.Item1}.socket").ToArray();
+        var reopen = false;
+        foreach (var (name, port) in sockets) reopen |= Changed($"{Units}/adjutant-{name}.socket", Socket(name, port));
+        foreach (var unit in units) reopen = reopen || !(await Proc.Run("systemctl", ["is-active", "--quiet", unit], TimeSpan.FromSeconds(20))).Ok;
+        // systemd will not open a socket whose service is running. An update leaves the sockets alone, so nobody is turned away.
+        string[][] steps = reopen
+            ? [["daemon-reload"], ["enable", .. units, "adjutant.service"], ["stop", "adjutant.service"], ["restart", .. units], ["restart", "adjutant.service"]]
+            : [["daemon-reload"], ["enable", .. units, "adjutant.service"], ["restart", "adjutant.service"]];
+        foreach (var args in steps)
         {
             var r = await Proc.Run("systemctl", args, TimeSpan.FromSeconds(90));
             if (!r.Ok) { Console.Error.WriteLine($"systemctl {string.Join(' ', args)} failed: {r.Err.Trim()}"); return 1; }
         }
         Console.WriteLine($"Adjutant is running. Logs: journalctl -u adjutant -f");
         return 0;
+    }
+
+    private static bool Changed(string path, string text)
+    {
+        if (File.Exists(path) && File.ReadAllText(path) == text) return false;
+        File.WriteAllText(path, text);
+        return true;
     }
 
     /// <summary>Served to `curl … | sudo sh`. Every download from the control plane is checked against its key.</summary>

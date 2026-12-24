@@ -198,7 +198,10 @@ public static class Commands
             case "mcp": return await Stdio(r);
             case "setup-link":
                 var file = Path.Combine(Env("ADJ_DATA", "/var/lib/adjutant"), "setup-token");
-                Console.WriteLine(File.Exists(file) ? $"{r.Url}/#setup={File.ReadAllText(file).Trim()}" : "The setup is already done. Use `adj reset-password` if you lost the password."); return 0;
+                if (!File.Exists(file)) { Console.WriteLine("The setup is already done. Use `adj reset-password` if you lost the password."); return 0; }
+                // This runs on the server, but the link is for a browser somewhere else.
+                var ip = (await r.Data("node.list", []))?.AsArray().FirstOrDefault(n => n?["local"]?.GetValue<bool>() == true)?["ip"]?.GetValue<string>();
+                Console.WriteLine($"{(ip is null ? r.Url : r.Url.Replace("127.0.0.1", ip, StringComparison.Ordinal))}/#setup={File.ReadAllText(file).Trim()}"); return 0;
             case "reset-password":
                 Console.Error.Write("New password (at least 10 characters): ");
                 var password = Console.ReadLine() ?? "";

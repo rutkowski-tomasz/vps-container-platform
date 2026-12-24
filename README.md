@@ -10,16 +10,22 @@ sparks are requests. Click an arc to open it, or drag it to another ring to move
 
 ## Start
 
-You need a Linux server (x64 or arm64) with 1 GB of memory. <!-- install -->
+You need a Linux server with systemd (x64 or arm64) and 1 GB of memory. There is no published release yet, so
+[build adj](#work-on-it) first and copy it over:
 
 ```sh
-curl -fsSL https://YOUR-RELEASE/install.sh | sudo sh     # installs Docker if needed, then adj; prints a setup link
+scp artifacts/adj scripts/install.sh root@your-server:
+ssh root@your-server ADJ_BINARY=./adj sh install.sh      # installs Docker if needed, then adj; prints a setup link
 ```
 
-Then deploy something, from the browser or from a project folder:
+Once a `v*` tag has produced a release, this does the same: `curl -fsSL https://github.com/rutkowski-tomasz/vps-container-platform/releases/latest/download/install.sh | sudo sh`.
+Run it again to update; visitors do not notice.
+
+Open the link, create your account and leave *Get free HTTPS certificates* on. Then deploy something, from the browser
+or from a project folder:
 
 ```sh
-adj login https://your-server:7700
+adj login https://adjutant.1-2-3-4.sslip.io              # your server's address with dashes, or a domain you set
 adj up                                                   # builds the folder and gives it an address
 ```
 
@@ -50,7 +56,8 @@ retention; *Settings → Assistant* takes any other model. Whatever cannot be un
 ## For agents
 
 ```sh
-claude mcp add --transport http adjutant https://your-server:7700/mcp --header "Authorization: Bearer adj_…"
+claude mcp add --transport http adjutant https://adjutant.1-2-3-4.sslip.io/mcp --header "Authorization: Bearer adj_…"
+claude mcp add adjutant -- adj mcp                       # without HTTPS certificates: through adj, after adj login
 ```
 
 Create the token under *Agents*. It has a ceiling (look, change, or anything) and can be tied to one project. What goes beyond it
