@@ -27,7 +27,7 @@ public static class Archive
     }
 
     /// <summary>Passes everything on and looks now and then whether there is still room for it.</summary>
-    public sealed class Careful(Stream to, Func<long> room, int every = 8 << 20) : Stream
+    public sealed class Careful(Stream to, Func<long> room, int every = 1 << 20) : Stream
     {
         private long _next;
         private void Look(int more)
