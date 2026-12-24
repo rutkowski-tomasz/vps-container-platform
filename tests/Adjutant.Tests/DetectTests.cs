@@ -33,4 +33,15 @@ public class DetectTests
     [Fact] public void Own_commands_win() { var d = Look(new BuildSpec { InstallCommand = "make deps", BuildCommand = "make", StartCommand = "./run \"x\"" }, ("package.json", "{}")); Assert.Contains("make deps", d.Dockerfile); Assert.Contains("RUN make\n", d.Dockerfile); Assert.Contains("./run", d.Dockerfile); }
     [Fact] public void Nothing_known_is_refused() => Assert.Throws<Refusal>(() => Look(null, ("notes.txt", "")));
     [Fact] public void Dockerfiles_outside_the_source_are_refused() => Assert.Throws<Refusal>(() => Look(new BuildSpec { Dockerfile = "../../etc/passwd" }, ("index.html", "")));
+
+    [Theory]
+    [InlineData("ERROR: failed to build: failed to solve: Unavailable: Unavailable: node:22-alpine: failed to authorize: Unavailable: error reading from server: EOF", true)]
+    [InlineData("nginx: Get \"https://registry-1.docker.io/v2/\": net/http: TLS handshake timeout", true)]
+    [InlineData("nginx: received unexpected HTTP status: 503 Service Unavailable", true)]
+    [InlineData("fatal: unable to access 'https://git.test/a.git/': The requested URL returned error: 502", true)]
+    [InlineData("nginx: manifest for nginx:nope not found: manifest unknown", false)]
+    [InlineData("pull access denied for a, repository does not exist or may require 'docker login'", false)]
+    [InlineData("dial tcp 127.0.0.1:9905: connect: connection refused", false)]
+    [InlineData("npm ERR! missing script: build", false)]
+    public void Only_a_broken_connection_is_tried_again(string error, bool again) => Assert.Equal(again, Hiccup.Is(error));
 }

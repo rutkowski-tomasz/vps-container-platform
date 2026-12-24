@@ -128,6 +128,7 @@ public static class Commands
     {
         try { return await Dispatch(args); }
         catch (Refusal e) { Console.Error.WriteLine(e.Message); return 1; }
+        catch (IOException e) when (e.InnerException is Microsoft.AspNetCore.Connections.AddressInUseException) { Console.Error.WriteLine($"{e.Message.TrimEnd('.')}. Is Adjutant or another web server running already? `ss -ltnp` shows which."); return 1; }
         catch (HttpRequestException e) { Console.Error.WriteLine($"Cannot reach the control plane: {(e.InnerException ?? e).Message}"); return 1; }
     }
 

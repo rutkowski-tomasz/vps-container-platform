@@ -355,7 +355,9 @@ public sealed class Docker : IDisposable
         return list.EnumerateArray().Select(d => d.GetString()!).FirstOrDefault(d => Short(SplitImage(d).Name) == Short(name)) is { } known ? $"{name}@{SplitImage(known).Tag}" : null;
     }
 
-    public async Task Pull(string image, RegistryLogin? login, Action<string>? progress, CancellationToken ct = default)
+    public Task Pull(string image, RegistryLogin? login, Action<string>? progress, CancellationToken ct = default) => Hiccup.Run(() => PullOnce(image, login, progress, ct), ct);
+
+    private async Task PullOnce(string image, RegistryLogin? login, Action<string>? progress, CancellationToken ct)
     {
         var (name, tag) = SplitImage(image);
         using var req = new HttpRequestMessage(HttpMethod.Post, $"/images/create?fromImage={Uri.EscapeDataString(name)}&tag={Uri.EscapeDataString(tag)}");

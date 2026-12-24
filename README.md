@@ -1,6 +1,6 @@
 # Adjutant
 
-Your own small cloud on cheap servers. One 25 MB program turns a €5 VPS into a place where you and your agents deploy
+Your own small cloud on cheap servers. One 24 MB program turns a €5 VPS into a place where you and your agents deploy
 apps, sites and databases, add and remove servers, watch everything, and just say what you want.
 
 ![The bridge: every ring is a server, every arc a service](docs/images/bridge.png)

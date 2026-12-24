@@ -101,7 +101,7 @@ public sealed class Builder(Docker docker, string dataDir, Func<string, string, 
                 var env = new Dictionary<string, string> { ["DOCKER_BUILDKIT"] = "1", ["BUILDKIT_PROGRESS"] = "plain" };
                 foreach (var e in r.Env) if (e.Split('=', 2) is [var k, var v] && !Reserved(k)) env[k] = v;
                 await Login(r.Registries, work, env, cts.Token);
-                var res = await Proc.Run("docker", args, TimeSpan.FromMinutes(40), work, env, log, cts.Token);
+                var res = await Hiccup.Run(() => Proc.Run("docker", args, TimeSpan.FromMinutes(40), work, env, log, cts.Token), log, cts.Token);
                 if (!res.Ok) throw new Refusal(Diagnose(res.Err + res.Out));
 
                 if (isStatic)
@@ -177,12 +177,12 @@ public sealed class Builder(Docker docker, string dataDir, Func<string, string, 
         var branch = r.Ref;
         if (branch is not null && !branch.StartsWith("refs/", StringComparison.Ordinal)) args.AddRange(["--branch", branch]);
         args.AddRange(["--", r.Repo, into]);
-        var res = await Proc.Run("git", args, TimeSpan.FromMinutes(10), env: env, ct: ct);
+        var res = await Hiccup.Run(() => Proc.Run("git", args, TimeSpan.FromMinutes(10), env: env, ct: ct), log, ct);
         if (!res.Ok) throw new Refusal($"Clone failed: {Text.Clip(res.Err.Trim(), 400)}{(r.RepoToken is null ? " If the repository is private, set source.credential." : "")}");
         var fetch = r.Commit ?? (branch?.StartsWith("refs/", StringComparison.Ordinal) == true ? branch : null);
         if (fetch is not null)
         {
-            var f = await Proc.Run("git", ["fetch", "--quiet", "--depth", "1", "--", "origin", fetch], TimeSpan.FromMinutes(5), into, env, ct: ct);
+            var f = await Hiccup.Run(() => Proc.Run("git", ["fetch", "--quiet", "--depth", "1", "--", "origin", fetch], TimeSpan.FromMinutes(5), into, env, ct: ct), log, ct);
             if (f.Ok) f = await Proc.Run("git", ["checkout", "--quiet", "FETCH_HEAD"], TimeSpan.FromMinutes(1), into, env, ct: ct);
             if (!f.Ok) throw new Refusal($"Could not check out {fetch}: {Text.Clip(f.Err.Trim(), 300)}");
         }
