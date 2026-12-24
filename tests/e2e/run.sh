@@ -32,7 +32,7 @@ case ${1:-test} in
     failed=0
     # platform changes fleet-wide settings and restart takes the server away, so each of those runs alone. recovery also wipes the data.
     together=(); alone=()
-    for s in "${suites[@]}"; do case $s in platform|restart|recovery) alone+=("$s") ;; *) together+=("$s") ;; esac; done
+    for s in "${suites[@]}"; do case $s in platform|restart|recovery|telegram) alone+=("$s") ;; *) together+=("$s") ;; esac; done
     pids=(); for s in "${together[@]}"; do timeout "${LIMIT:-300}" bun test "$s.test.ts" >"$ADJ_DATA/$s.log" 2>&1 & pids+=($!); done
     for p in "${pids[@]}"; do wait "$p" || failed=1; done
     for s in "${alone[@]}"; do timeout "${LIMIT:-300}" bun test "$s.test.ts" >"$ADJ_DATA/$s.log" 2>&1 || failed=1; done
