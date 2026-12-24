@@ -9,6 +9,7 @@ public sealed class MoverTests : IAsyncLifetime
     private readonly List<string> _log = [];
     private string? _fails;
     private bool _starts = true;
+    private volatile bool _slow, _half;
     private readonly CancellationTokenSource _stop = new();
 
     public ValueTask InitializeAsync()
@@ -34,11 +35,12 @@ public sealed class MoverTests : IAsyncLifetime
             if (_f.Nodes[node].Of<Desired>().LastOrDefault()?.Spec is not { } spec) continue;
             var w = spec.Workloads.FirstOrDefault(w => w.ServiceId == "svc_maindb");
             var now = w is null ? "gone" : w.Prepare ? "ready" : w.Stopped ? "stopped" : "running";
-            if (now == last) continue;
+            if (now == last || now == "running" && node == "borealis" && _slow) continue;
             last = now;
             lock (_log) _log.Add($"{node} {now}");
             var s = _f.C.Store.Services.Get("svc_maindb");
             if (now == "running" && node == "borealis" && !_starts) _f.Report(node, s, null, RunState.Failed, "dep_db", "it crashed");
+            else if (now == "running" && node == "borealis" && _half) _f.Report(node, s, "dep_db", RunState.Degraded, "dep_db", "a part is missing");
             else if (now != "gone") _f.Report(node, s, now == "running" ? "dep_db" : null, now == "running" ? RunState.Running : RunState.Stopped, "dep_db");
         }
     }
@@ -55,8 +57,8 @@ public sealed class MoverTests : IAsyncLifetime
         await TestFleet.Until(() => Log().Contains("atlas running"), "the start");
         var r = await Move();
         Assert.StartsWith("Moved main/db from atlas to borealis. It stood still for", r.Text);
-        Assert.Contains("atlas still has the old copy", r.Text);
-        Assert.Equal(["borealis ready", "atlas stopped", "atlas backup", "borealis restore"], Log().Where(l => l is not ("borealis gone" or "atlas running")).Take(4));
+        Assert.Contains("atlas still has the copy of its data from", r.Text);
+        Assert.Equal(["atlas movable", "borealis ready", "atlas stopped", "atlas backup", "borealis restore"], Log().SkipWhile(l => l != "atlas movable").Where(l => l is not ("borealis gone" or "atlas running")).Take(5));
         Assert.Equal("node_borealis works", Place);
         await TestFleet.Until(() => Log().Contains("atlas gone"), "the old place to be left");
         Assert.True(Array.IndexOf(Log(), "borealis running") > Array.IndexOf(Log(), "borealis restore"));
@@ -64,6 +66,7 @@ public sealed class MoverTests : IAsyncLifetime
     }
 
     [Theory]
+    [InlineData("movable", true, "no room")]
     [InlineData("backup", true, "could not be copied: no room")]
     [InlineData("restore", true, "could not be put on borealis: no room")]
     [InlineData(null, false, "does not start on borealis: it crashed")]
@@ -112,6 +115,93 @@ public sealed class MoverTests : IAsyncLifetime
         _f.C.Mover.Resume();
         Assert.False(File.Exists(left));
         Assert.Equal("node_atlas works", Place);
+    }
+
+    [Fact]
+    public async Task Once_handed_over_a_restart_leaves_it_in_the_new_place()
+    {
+        _f.C.Store.Services.Edit("svc_maindb", s => s with { Placement = ["node_borealis"], Moving = new Move("node_borealis", false, "node_atlas", true) });
+        _f.C.Mover.Resume();
+        Assert.Equal("node_borealis works", Place);
+        Assert.DoesNotContain(_f.C.Store.Incidents.All, i => i.Kind == "move");
+    }
+
+    /// <summary>What is written in the new place must never be lost by going back to the old copy.</summary>
+    [Fact]
+    public async Task Whoever_may_have_new_data_stays()
+    {
+        _half = true;
+        var move = Move();
+        await TestFleet.Until(() => Log().Contains("borealis running"), "the start in the new place");
+        await Task.Delay(100, TestContext.Current.CancellationToken);
+        Assert.Equal("node_borealis works moving", Place);
+        await _stop.CancelAsync(); // and now it breaks down altogether
+        _f.Report("borealis", Db, null, RunState.Failed, "dep_db", "it crashed");
+        var said = (await move).Text;
+        Assert.StartsWith("main/db is on borealis now, but it does not start on borealis: it crashed. It stays there", said);
+        Assert.Contains("atlas still has the copy of its data from", said);
+        Assert.Equal("node_borealis works", Place);
+        Assert.Contains(_f.C.Store.Incidents.All, i => i is { Kind: "move", ResolvedAt: null } && i.Title.Contains("is not well"));
+    }
+
+    [Fact]
+    public async Task Nothing_gets_in_between_while_it_arrives()
+    {
+        _slow = true;
+        var move = Move();
+        await TestFleet.Until(() => Db.Placement is ["node_borealis"], "the hand-over");
+        Assert.Equal("node_borealis works moving", Place);
+        Assert.True(_f.Nodes["atlas"].Spec.Workloads.Single().Stopped); // kept, but asleep
+        foreach (var action in new[] { "service.stop", "service.restart" })
+            Assert.Contains("is moving to borealis", (await Assert.ThrowsAsync<Refusal>(() => _f.Do(action, new() { ["service"] = "main/db" }))).Message);
+        Assert.Contains("is moving to borealis", (await Assert.ThrowsAsync<Refusal>(() => _f.Do("node.remove", new() { ["node"] = "borealis", ["force"] = true }))).Message.Replace("with its data right now", ""));
+        await _f.Do("service.update", new() { ["service"] = "main/db", ["memoryMb"] = 777, ["wait"] = false }); // waits its turn
+        Assert.Equal("dep_db", Db.ActiveDeployment);
+        _slow = false;
+        Assert.StartsWith("Moved", (await move).Text);
+        await TestFleet.Until(() => Db.ActiveDeployment != "dep_db" || _f.C.Store.Deployments.All.Any(d => d.Id != "dep_db" && d.Status == DeployStatus.Rolling), "the release that waited");
+        Assert.Equal(["node_borealis"], Db.Placement);
+        Assert.Equal(777, Db.MemoryMb);
+    }
+
+    [Fact]
+    public async Task A_server_in_a_move_cannot_be_removed_even_by_force()
+    {
+        string? said = null;
+        _f.Nodes["atlas"].Answer = t => { if (t.Kind == "backup") said = Assert.Throws<Refusal>(() => _f.Do("node.remove", new() { ["node"] = "borealis", ["force"] = true }).GetAwaiter().GetResult()).Message; return new TaskDone(t.TaskId, true, "done", 0); };
+        await Move();
+        Assert.Contains("is moving to borealis with its data right now", said);
+    }
+
+    [Fact]
+    public async Task What_left_by_itself_is_not_moved_again()
+    {
+        var first = Move();
+        await _f.C.Mover.MoveAll(["svc_maindb"], "node_atlas", TestFleet.Ada, default);
+        await first;
+        Assert.Equal("node_borealis works", Place);
+        Assert.Equal(1, Log().Count(l => l.EndsWith("backup")));
+        Assert.DoesNotContain(_f.C.Store.Incidents.All, i => i.Kind == "move");
+    }
+
+    [Fact]
+    public async Task A_service_whose_server_is_gone_can_be_placed_again()
+    {
+        _f.C.Store.Services.Edit("svc_maindb", s => s with { Placement = ["node_lost"] });
+        await _f.Do("service.update", new() { ["service"] = "main/db", ["node"] = "borealis", ["wait"] = false });
+        Assert.Equal("node_borealis", Db.Node);
+    }
+
+    [Fact]
+    public void A_preview_opened_meanwhile_is_not_on_the_way_itself()
+    {
+        _f.C.Store.Services.Edit("svc_maindb", x => x with { Kind = ServiceKind.App, Engine = null, WebhookSecret = "s3cret", Previews = new PreviewPolicy { Enabled = true }, Source = new Source { Type = SourceType.Git, Repo = "https://github.com/a/b" }, Moving = new Move("node_borealis", false), Stopped = true });
+        var body = System.Text.Encoding.UTF8.GetBytes("""{"action":"opened","number":7,"pull_request":{"title":"t","head":{"ref":"x","sha":"abc","repo":{"full_name":"a/b"}},"base":{"repo":{"full_name":"a/b"}}}}""");
+        var signed = "sha256=" + Convert.ToHexStringLower(System.Security.Cryptography.HMACSHA256.HashData("s3cret"u8, body));
+        new Adjutant.Hooks(_f.C).Receive("svc_maindb", new Microsoft.AspNetCore.Http.HeaderDictionary { ["X-GitHub-Event"] = "pull_request", ["X-Hub-Signature-256"] = signed }, body);
+        var preview = _f.C.Store.Services.All.Single(x => x.PreviewOf == "svc_maindb");
+        Assert.Null(preview.Moving);
+        Assert.False(preview.Stopped);
     }
 
     [Fact]

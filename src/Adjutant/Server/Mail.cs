@@ -68,10 +68,14 @@ public static class Mail
                 }
             }
             await talk.Say($"MAIL FROM:<{r.From}>", "250", ct);
-            foreach (var to in r.To) await talk.Say($"RCPT TO:<{to}>", "25", ct);
+            var refused = new List<string>();
+            foreach (var to in r.To) try { await talk.Say($"RCPT TO:<{to}>", "25", ct); } catch (Refusal e) { refused.Add($"{to}: {e.Message}"); }
+            if (refused.Count == r.To.Count) throw new Refusal(string.Join(" ", refused), 502);
             await talk.Say("DATA", "354", ct);
             await talk.Say(Compose(r, subject, body, DateTimeOffset.UtcNow) + "\r\n.", "250", ct);
-            try { await talk.Say("QUIT", "221", ct); } catch (Exception e) when (e is IOException or Refusal) { /* it has the message */ }
+            try { await talk.Say("QUIT", "221", ct); } catch (Exception e) when (e is IOException or Refusal or OperationCanceledException) { /* it has the message */ }
+            // One mailbox that is gone must not silence the alerts for everybody else.
+            if (refused.Count > 0) throw new Refusal($"Everybody else got it, but not {string.Join(" ", refused)}", 502);
         }
         catch (System.Security.Authentication.AuthenticationException e) { throw new Refusal($"The certificate of {r.Host} is not trusted, so nothing was sent: {e.InnerException?.Message ?? e.Message}", 502); }
         catch (IOException) { throw new Refusal($"{r.Host} hung up.{(r.Tls ? "" : " If it expects TLS from the start, use smtps:// and port 465.")}", 502); }

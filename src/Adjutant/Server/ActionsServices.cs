@@ -55,7 +55,8 @@ public sealed partial class Actions
                 c.MayReach(reach);
                 after = after with { Source = after.Source with { Reach = reach.Count == 0 ? null : reach } };
             }
-            after = _c.Store.Services.Edit(before.Id, _ => after)!;
+            // Where it runs is not for this action to say, and may have changed meanwhile.
+            after = _c.Store.Services.Edit(before.Id, x => after with { Placement = x.Placement, Leaving = x.Leaving, Moving = x.Moving, Stopped = x.Stopped, ActiveDeployment = x.ActiveDeployment, Node = a.Node is null ? x.Node : after.Node })!;
             var did = $"Changed {Changes(a)} of {after.Project}/{after.Name}.";
             if (!a.Apply || before.ActiveDeployment is null) return new Reply($"Saved {after.Project}/{after.Name}. It takes effect with the next deployment.", null, did);
             var rebuild = after.Build != before.Build || after.Source != before.Source && a.Image is null;
@@ -89,7 +90,7 @@ public sealed partial class Actions
 
         Add("service.restart", Risk.Write, "Restart containers one at a time", A.ServiceArgs, async (c, a) =>
         {
-            var s = c.Service(a.Service);
+            var s = c.Settled(a.Service);
             foreach (var n in s.Placement.Distinct()) { var r = await _c.Hub.Run(n, new RunTask { TaskId = Ids.New("task"), Kind = "restart", ServiceId = s.Id, TimeoutSeconds = 180 }, c.Ct); if (!r.Ok) throw new Refusal(r.Output); }
             return $"Restarted {s.Project}/{s.Name}.";
         });
@@ -127,7 +128,7 @@ public sealed partial class Actions
                 return $"Moving {s.Project}/{s.Name} to {n.Name}.";
             }
             _c.Mover.Check(s, n);
-            var work = _c.Background(ct => _c.Mover.Move(s.Id, n, c.Actor, ct)); // a caller that hangs up does not leave it halfway
+            var work = _c.Background(ct => _c.Mover.Move(s.Id, x => x.Placement.Contains(n.Id) ? null : n, c.Actor, ct)); // a caller that hangs up does not leave it halfway
             return new Reply(a.Wait ? await work.WaitAsync(c.Ct) : $"Moving {s.Project}/{s.Name} to {n.Name}. It works on until {n.Name} is ready, then stands still while its files travel.", null, "");
         });
 
@@ -338,7 +339,7 @@ public sealed partial class Actions
         if (a.Node is not null)
         {
             var on = a.Node.Length == 0 ? null : _c.FindNode(a.Node);
-            if (on is not null && s.Placement.Count > 0 && !s.Placement.Contains(on.Id) && !Fleet.Movable(s)) throw new Refusal($"{s.Name} keeps data on another server, and a new place alone would start it empty. service.move takes the data along.", 409);
+            if (on is not null && s.Placement.Any(p => _c.Store.Nodes.Find(p) is not null) && !s.Placement.Contains(on.Id) && !Fleet.Movable(s)) throw new Refusal($"{s.Name} keeps data on another server, and a new place alone would start it empty. service.move takes the data along.", 409);
             s = s with { Node = on?.Id };
         }
         string? Keep(string? now, string? change) => change is null ? now : change.Length == 0 ? null : change;

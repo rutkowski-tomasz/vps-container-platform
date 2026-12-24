@@ -191,7 +191,7 @@ public sealed class Reconciler(Docker docker, Runtimes runtimes, string dataDir,
         {
             rt.Endpoints = [];
             foreach (var c in mine.Where(c => c.State == "running")) await docker.Stop(c.Id, 15, ct);
-            if (w.Prepare) await EnsureImage(w, ct);
+            if (w.Prepare) { Forgive(w.ServiceId); await EnsureImage(w, ct); }
             return Status(w, RunState.Stopped, 0);
         }
 
@@ -552,7 +552,7 @@ public sealed class Reconciler(Docker docker, Runtimes runtimes, string dataDir,
         {
             rt.Endpoints = [];
             await StopStack(w.ServiceId, mine, 15, ct);
-            if (w.Prepare && _status.GetValueOrDefault(w.ServiceId) is not { State: RunState.Stopped }) await PrepareStack(w, ct);
+            if (w.Prepare && _status.GetValueOrDefault(w.ServiceId) is not { State: RunState.Stopped }) { Forgive(w.ServiceId); await PrepareStack(w, ct); }
             return Status(w, RunState.Stopped, 0);
         }
         var dir = StackDir(w.ServiceId);
@@ -725,15 +725,37 @@ public sealed class Reconciler(Docker docker, Runtimes runtimes, string dataDir,
     // ── Copying data ────────────────────────────────────────────────────────
 
     /// <summary>What a service keeps, as the name it has in a backup and where that is on this server.</summary>
-    public async Task<List<(string Name, string Source)>> DataOf(string serviceId, IReadOnlyList<string> volumes, CancellationToken ct)
+    /// <param name="whole">Also volumes without a name, which an image asks for by itself. Compose keeps them from release to release.</param>
+    public async Task<List<(string Name, string Source)>> DataOf(string serviceId, IReadOnlyList<string> volumes, bool whole, CancellationToken ct)
     {
         await _ready.Task.WaitAsync(ct); // first the leftovers, or this would be taken for one
         var data = volumes.Select(v => (v, VolumeName(serviceId, v))).ToList();
         foreach (var v in await docker.Volumes($"com.docker.compose.project={StackName(serviceId)}", ct)) data.Add((v.Labels?.GetValueOrDefault("com.docker.compose.volume") ?? v.Name, v.Name));
         var folders = new DirectoryInfo(Path.Combine(StackDir(serviceId), "files"));
         if (folders.Exists) data.AddRange(folders.EnumerateDirectories().Where(d => d.LinkTarget is null).Select(d => ("~" + d.Name, d.FullName)));
+        if (whole)
+            foreach (var c in await docker.List($"{SvcLabel}={serviceId}", ct))
+                if (c.Labels.GetValueOrDefault("com.docker.compose.service") is { } part)
+                    foreach (var m in c.Mounts.Where(m => m is { Type: "volume", Name.Length: 64 } && m.Name.All(char.IsAsciiHexDigitLower) && data.All(d => d.Item2 != m.Name)))
+                        data.Add(($"@{part}-{c.Labels.GetValueOrDefault("com.docker.compose.container-number", "1")}{m.Destination.Replace('/', '~')}", m.Name!));
         return data;
     }
+
+    private static readonly string[] Everywhere = ["/proc", "/sys", "/dev", "/run", "/var/run", "/lib/modules", "/etc/localtime", "/etc/timezone", "/etc/os-release", "/etc/hostname", "/etc/machine-id"];
+
+    /// <summary>Folders of the server itself that a service uses, which no copy brings along. What every server has, or what is only looked at for monitoring, does not count.</summary>
+    public async Task<List<string>> Rooted(string serviceId, CancellationToken ct)
+    {
+        var own = StackDir(serviceId) + "/";
+        var found = new List<string>();
+        foreach (var c in await docker.List($"{SvcLabel}={serviceId}", ct))
+            foreach (var m in c.Mounts.Where(m => m.Type == "bind" && !m.Source.StartsWith(own, StringComparison.Ordinal)))
+                if (!Everywhere.Any(e => m.Source == e || m.Source.StartsWith(e + "/", StringComparison.Ordinal)) && !(m is { RW: false, Source: "/" or "/var/lib/docker" or "/var/log" }) && !found.Contains(m.Source)) found.Add(m.Source);
+        return found;
+    }
+
+    /// <summary>What failed here some time ago gets a new chance.</summary>
+    private void Forgive(string serviceId) { _failed.TryRemove(serviceId, out _); _retry.TryRemove(serviceId, out _); }
 
     /// <summary>Does something with a service while no rollout, copy, sleep or wake is at work on it.</summary>
     public async Task<T> Alone<T>(string serviceId, Func<Task<T>> work, CancellationToken ct)

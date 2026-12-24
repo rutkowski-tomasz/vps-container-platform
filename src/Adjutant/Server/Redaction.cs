@@ -22,6 +22,10 @@ public static partial class Redaction
     [GeneratedRegex("adj_[0-9a-f]{40,}")]
     private static partial Regex OwnToken();
 
+    /// <summary>The end of token/chat, and of nothing else: for other addresses the end is the secret.</summary>
+    [GeneratedRegex("/(-?[0-9]+|@[A-Za-z0-9_]+)$")]
+    private static partial Regex Chat();
+
     public static bool IsSecret(string name, string value) => (SecretName().IsMatch(name) || UrlPassword().IsMatch(value)) && !IsReference(value);
 
     /// <summary>${{db.URL}} points at a secret but holds none.</summary>
@@ -42,7 +46,7 @@ public static partial class Redaction
     /// <summary>Where alerts would go, without what it takes to write there: whoever allows it should know who will read them.</summary>
     private static string Destination(string s)
     {
-        if (!Uri.TryCreate(s, UriKind.Absolute, out var u) || u.Host.Length == 0) return s.LastIndexOf('/') is > 0 and var i ? $"{Mask}{s[i..]}" : Mask;
+        if (!Uri.TryCreate(s, UriKind.Absolute, out var u) || u.Host.Length == 0) return Chat().Match(s) is { Success: true } m ? Mask + m.Value : Mask;
         if (u.Scheme is not ("smtp" or "smtps")) return $"{u.Scheme}://{u.Authority}/{Mask}";
         try { return $"email to {string.Join(", ", MailRoute.Parse(s).To)} through {u.Host}"; } catch (Refusal) { return Mask; }
     }

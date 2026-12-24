@@ -31,7 +31,7 @@ public class MailTests
         public bool Encrypted;
         public int Port => ((IPEndPoint)_l.LocalEndpoint).Port;
 
-        public Server(bool tls = false, bool offer = true, string auth = "AUTH PLAIN LOGIN", string? refuse = null, string smuggle = "")
+        public Server(bool tls = false, bool offer = true, string auth = "AUTH PLAIN LOGIN", string? refuse = null, string smuggle = "", bool hangUp = false)
         {
             _l.Start();
             _ = Task.Run(async () =>
@@ -52,7 +52,7 @@ public class MailTests
                     else if (line.StartsWith("AUTH PLAIN", StringComparison.Ordinal)) await Say("235 ok");
                     else if (line == "AUTH LOGIN") { await Say("334 VXNlcm5hbWU6"); Heard.Add((await Line())!); await Say("334 UGFzc3dvcmQ6"); Heard.Add((await Line())!); await Say("235 ok"); }
                     else if (line == "DATA") { await Say("354 go on"); var m = new StringBuilder(); while (await Line() is { } l && l != ".") m.Append(l).Append("\r\n"); Message = m.ToString(); await Say("250 queued"); }
-                    else if (line == "QUIT") { await Say("221 bye"); return; }
+                    else if (line == "QUIT") { if (!hangUp) await Say("221 bye"); return; }
                     else await Say("250 ok");
                 }
             });
@@ -79,6 +79,18 @@ public class MailTests
         Assert.All(s.Message.Split("\r\n"), l => Assert.True(l.Length <= 78 && l.All(char.IsAscii), l));
         var words = s.Message.Split("Subject: ")[1].Split("\r\nDate:")[0].Split("\r\n ");
         Assert.Equal(subject, string.Concat(words.Select(w => Encoding.UTF8.GetString(Convert.FromBase64String(w[10..^2])))));
+    }
+
+    [Fact]
+    public async Task One_dead_mailbox_does_not_silence_the_others()
+    {
+        using var s = new Server(refuse: "RCPT TO:<a@", hangUp: true);
+        var e = await Assert.ThrowsAsync<Refusal>(() => Mail.Send(s.Route(), "x", "hello", TestContext.Current.CancellationToken, Trust));
+        Assert.StartsWith("Everybody else got it, but not a@example.com: ", e.Message);
+        Assert.Equal("hello", s.Body);
+        using var none = new Server(refuse: "RCPT");
+        Assert.DoesNotContain("Everybody", (await Assert.ThrowsAsync<Refusal>(() => Mail.Send(none.Route(), "x", "y", TestContext.Current.CancellationToken, Trust))).Message);
+        Assert.Equal("", none.Message);
     }
 
     [Fact]

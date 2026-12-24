@@ -248,7 +248,7 @@ public sealed partial class Actions
         var keeps = ComposeRenderer.KeepsOf(s, _c.Vault);
         s = s with { Source = s.Source with { Reach = reach.Count == 0 ? null : reach, Keeps = keeps.Count == 0 ? null : keeps }, Backup = s.Backup ?? (keeps.Count > 0 ? BackupPolicy.Files : null) };
         var missing = r.Required.Where(k => s.Env.FirstOrDefault(e => e.Key == k) is null or { Value: "" }).ToList();
-        if (existing is null) Save(s, project); else { _c.Store.Services.Edit(s.Id, _ => s); _c.DomainsChanged(); }
+        if (existing is null) Save(s, project); else { s = _c.Store.Services.Edit(s.Id, x => s with { Placement = x.Placement, Leaving = x.Leaving, Moving = x.Moving, Stopped = x.Stopped, ActiveDeployment = x.ActiveDeployment, Node = existing.Node == s.Node ? x.Node : s.Node })!; _c.DomainsChanged(); }
         var reply = await Finish(c, _c.Deployer.Start(s, c.Actor, existing is null ? template is null ? "Created" : $"Installed {template}" : "Stack changed"), wait, existing is not null ? $"Changed the stack {project}/{name}." : template is null ? $"Created the stack {project}/{name}." : $"Installed {project}/{name} from the catalogue.");
         if (reach.Count > 0) reply = reply with { Text = $"{reply.Text}\nThis stack can control the server: {string.Join("; ", reach)}." };
         return missing.Count == 0 ? reply : reply with { Text = reply.Text + $"\nThese variables are empty and may be needed: {string.Join(", ", missing)}." };

@@ -220,6 +220,28 @@ test("a database and a stack move to another server with everything they keep", 
   await inNotes("echo first > /pages/title");
 }, T);
 
+test("a stack moves whole: volumes without a name too, and it stays if something would be left out", async () => {
+  const yaml = (volumes: string, top = "") => `services:\n  box:\n    image: alpine:3.22\n    init: true\n    command: ["sleep", "infinity"]\n    volumes: [${volumes}]\n${top}`;
+  const deploy = (y: string) => call("compose.deploy", { name: "odd", project: "fleet", yaml: y, node: "vps2" });
+  const inOdd = async (command: string) => (await call("service.exec", { service: "fleet/odd", container: "box", command })).data.output.trim();
+  await deploy(yaml(`"/nameless", "before:/named"`, "volumes: { before: {} }\n"));
+  await inOdd("echo nameless > /nameless/f; echo before > /named/f");
+  await deploy(yaml(`"/nameless", "after:/named"`, "volumes: { after: {} }\n")); // the volume 'before' lies around from now on
+  expect(await inOdd("cat /nameless/f; ls /named")).toBe("nameless");
+  await inOdd("echo after > /named/f");
+  const { text } = await call("service.move", { service: "fleet/odd", node: "vps3" });
+  console.log(`      ${text}`);
+  expect(text).toContain("Left behind, because it is not used any more: the volume 'before'");
+  expect(await inOdd("cat /nameless/f /named/f")).toBe("nameless\nafter");
+  expect(await home("fleet/odd")).toBe("vps3");
+
+  await deploy(yaml(`"/nameless", "after:/named", "/srv/photos:/photos"`, "volumes: { after: {} }\n"));
+  const why = await call("service.move", { service: "fleet/odd", node: "vps2" }).then(() => "moved", (e) => e.message);
+  expect(why).toContain("It keeps files in /srv/photos of the server itself");
+  expect([await home("fleet/odd"), await inOdd("cat /named/f")]).toEqual(["vps3", "after"]);
+  await call("service.delete", { service: "fleet/odd", deleteData: true });
+}, T);
+
 test("a move that is cut off ends where it began, and can be done again", async () => {
   const had = await rows();
   const going = call("service.move", { service: "fleet/db", node: "vps2" }).then(() => "moved", (e) => e.message);

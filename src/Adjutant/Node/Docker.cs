@@ -22,8 +22,10 @@ public sealed record DkContainer
     public Dictionary<string, string> Labels { get; set; } = [];
     public DkNetSettings? NetworkSettings { get; init; }
     public DkPort[] Ports { get; set; } = [];
+    public DkMount[] Mounts { get; init; } = [];
     public string? Address => NetworkSettings?.Networks?.Values.Select(n => n.IPAddress).FirstOrDefault(ip => !string.IsNullOrEmpty(ip));
 }
+public sealed record DkMount { public string? Type { get; init; } public string? Name { get; init; } public string Source { get; init; } = ""; public string Destination { get; init; } = ""; public bool RW { get; init; } }
 public sealed record DkPort { public int PrivatePort { get; init; } public string? Type { get; init; } }
 public sealed record DkNetSettings { public Dictionary<string, DkEndpoint>? Networks { get; init; } }
 public sealed record DkEndpoint { public string? IPAddress { get; init; } public string? Gateway { get; init; } public string[]? Aliases { get; init; } }

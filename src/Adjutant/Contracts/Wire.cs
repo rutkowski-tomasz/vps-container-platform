@@ -162,5 +162,7 @@ public sealed record RunTask : LinkMessage
     public string? Engine { get; init; }
     public string? Blob { get; init; }
     public IReadOnlyList<string> Volumes { get; set; } = [];
+    /// <summary>For a move: also volumes that nobody gave a name, and in the new place whatever still has a use there.</summary>
+    public bool Whole { get; init; }
     public int TimeoutSeconds { get; set; } = 60;
 }

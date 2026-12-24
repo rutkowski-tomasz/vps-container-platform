@@ -152,6 +152,13 @@ public sealed class Control : IAsyncDisposable
 
     public Task SaveState(CancellationToken ct) => ObjectStorage() is { } s3 ? Recovery.Save(this, s3.Client, s3.Prefix, ct) : throw new Refusal("Connect object storage first: backup.target", 409);
 
+    /// <summary>Copies the state away now instead of tonight, if there is somewhere to copy it to.</summary>
+    public void Remember()
+    {
+        if (ObjectStorage() is null) return;
+        _ = Task.Run(async () => { try { await SaveState(_stop.Token); } catch (Exception e) when (e is not OperationCanceledException) { Log.Error("clock", "saving the state", e); } });
+    }
+
     public void DomainsChanged() { Planner.Push(); _domains.Change(1500, Timeout.Infinite); }
 
     private async Task ArrangeDomains()

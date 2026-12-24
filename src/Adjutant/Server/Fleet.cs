@@ -128,6 +128,8 @@ public sealed class Fleet(Store store, Vault vault, Hub hub, Planner planner, Sc
         string? warning = null;
         var node = store.Nodes.Get(nodeId);
         if (node.Local) throw new Refusal("This node runs the control plane, so it cannot be removed.", 409);
+        // Not even by force: one of the two ends would be missing, and with it perhaps the only good copy.
+        if (store.Services.All.FirstOrDefault(s => s.Moving is { } m && (m.To == nodeId || m.From == nodeId)) is { } way) throw new Refusal($"{way.Project}/{way.Name} is moving {(way.Moving!.To == nodeId ? "to" : "off")} {node.Name} with its data right now. Try again when it has arrived.", 409);
         var here = store.Services.All.Where(s => s.Placement.Contains(nodeId)).ToList();
         if (!force && store.Services.All.FirstOrDefault(s => s.Leaving.Any(l => l.Node == nodeId)) is { } going) throw new Refusal($"{going.Project}/{going.Name} is still moving off {node.Name}. Try again in a moment.", 409);
         if (here.Count > 0 && !force) throw new Refusal($"{node.Name} still runs {string.Join(", ", here.Select(s => $"{s.Project}/{s.Name}"))}. Drain it first, or pass force=true to lose what cannot move.", 409);
@@ -235,6 +237,7 @@ public sealed class Fleet(Store store, Vault vault, Hub hub, Planner planner, Sc
         foreach (var n in nodes.Where(n => !n.Local).OrderByDescending(n => n.MonthlyCost))
         {
             var here = store.Services.All.Where(s => s.Placement.Contains(n.Id)).ToList();
+            if (store.Services.All.Any(s => s.Moving is { } m && (m.To == n.Id || m.From == n.Id))) continue;
             if (here.Any(s => !Movable(s)) && !(withData && nodes.Any(o => o.Id != n.Id && o.Facts.Arch == n.Facts.Arch))) continue;
             var free = nodes.Where(o => o.Id != n.Id).Sum(o => Math.Max(0, Scheduler.Capacity(o) - scheduler.Committed(o.Id)));
             if (free > scheduler.Committed(n.Id) * 1.3) return n;

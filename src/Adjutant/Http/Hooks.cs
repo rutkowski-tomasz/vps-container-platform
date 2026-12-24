@@ -100,7 +100,7 @@ public sealed class Hooks(Control c)
             var port = 20000; while (taken.Contains(port)) port++;
             service = c.Store.Services.Put(s with
             {
-                Id = Ids.New("svc"), Name = name, PreviewOf = s.Id, PreviewNumber = pr, Source = s.Source with { Branch = branch }, Replicas = 1, Placement = [], ActiveDeployment = null, Jobs = [], Backup = null, Ports = [],
+                Id = Ids.New("svc"), Name = name, PreviewOf = s.Id, PreviewNumber = pr, Source = s.Source with { Branch = branch }, Replicas = 1, Placement = [], Leaving = [], Moving = null, Stopped = false, ActiveDeployment = null, Jobs = [], Backup = null, Ports = [],
                 Domains = [new Domain { Host = $"{name}{(s.Project == "main" ? "" : "-" + s.Project)}.{c.Planner.BaseDomain()}", Generated = true }], SleepAfterSeconds = 300, Previews = new PreviewPolicy(), LinkPort = port, WebhookSecret = "", CreatedAt = DateTimeOffset.UtcNow,
             });
         }

@@ -64,9 +64,10 @@ public sealed partial class Planner(Store store, Vault vault, Hub hub)
             var stay = s.Leaving.FirstOrDefault(l => l.Node == nodeId);
             var replicas = stay?.Replicas ?? s.Placement.Count(n => n == nodeId);
             var coming = replicas == 0 && s.Moving?.To == nodeId;
-            if (coming) replicas = 1;
+            var gone = replicas == 0 && s.Moving is { HandedOver: true } m && m.From == nodeId; // it may have to come back
+            if (coming || gone) replicas = 1;
             if (replicas == 0 || (stay?.Deployment ?? s.ActiveDeployment) is not { } release || store.Deployments.Find(release) is not { } dep) continue;
-            try { var w = Render(s, dep, nodeId, replicas, gates); workloads.Add(coming ? w with { Stopped = true, Prepare = true } : w); }
+            try { var w = Render(s, dep, nodeId, replicas, gates); workloads.Add(coming ? w with { Stopped = true, Prepare = true } : gone ? w with { Stopped = true } : w); }
             catch (Exception e)
             {
                 // One bad service must not hold up the news about all others, and leaving it out would remove it.

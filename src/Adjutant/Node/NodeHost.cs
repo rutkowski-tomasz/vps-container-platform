@@ -293,6 +293,8 @@ public sealed class NodeHost : IAsyncDisposable
             {
                 "exec" => await Exec(t, cts.Token),
                 "backup" => await WithData(Backup(t, cts.Token)),
+                "movable" => await Reconciler.Rooted(t.ServiceId!, cts.Token) is { Count: > 0 } r
+                    ? new TaskDone(t.TaskId, false, $"It keeps files in {string.Join(" and ", r)} of the server itself, and those would stay behind. Use a volume or a folder next to the compose file (./…) instead", 1) : new TaskDone(t.TaskId, true, "", 0),
                 "restore" => await WithData(Restore(t, cts.Token)),
                 "traffic" => new TaskDone(t.TaskId, true, Traffic(t), 0),
                 "restart" => await Restart(t, cts.Token),
@@ -391,7 +393,7 @@ public sealed class NodeHost : IAsyncDisposable
             }
             else
             {
-                var data = await Reconciler.DataOf(t.ServiceId!, t.Volumes, ct);
+                var data = await Reconciler.DataOf(t.ServiceId!, t.Volumes, t.Whole, ct);
                 if (data.Count == 0) return new TaskDone(t.TaskId, false, NothingYet, 1);
                 if (!await Docker.HasImage(Tools, ct)) await Docker.Pull(Tools, null, null, ct); // now, not while the service stands still
                 var need = await SizeOf(t.ServiceId!, data, ct);
@@ -490,7 +492,7 @@ public sealed class NodeHost : IAsyncDisposable
                 var (code, output) = await Docker.Exec(id, ["/bin/sh", "-c", engine.Restore], stdin: gz, ct: ct);
                 return new TaskDone(t.TaskId, code == 0, code == 0 ? "Restored." : Text.Clip(output.Trim(), 1000), code);
             }
-            var data = await Reconciler.DataOf(t.ServiceId!, t.Volumes, ct);
+            var data = await Reconciler.DataOf(t.ServiceId!, t.Volumes, t.Whole, ct);
             if (data.Count == 0) return new TaskDone(t.TaskId, false, "There is nowhere to put the data yet. Deploy the service first.", 1);
             // Look at everything before touching anything: half a restore is worse than none.
             IReadOnlyList<string> roots; long bytes;
@@ -498,16 +500,20 @@ public sealed class NodeHost : IAsyncDisposable
             catch (Exception e) when (e is InvalidDataException or EndOfStreamException) { return new TaskDone(t.TaskId, false, $"The backup cannot be read, so nothing was changed: {e.Message}", 1); }
             if (roots.Count == 0) return new TaskDone(t.TaskId, false, "The backup is empty, so nothing was changed.", 1);
             var homeless = roots.Where(r => data.All(d => d.Name != r)).Select(r => r.StartsWith('~') ? $"the folder ./{r[1..]}" : $"the volume '{r}'").ToList();
-            if (homeless.Count > 0) return new TaskDone(t.TaskId, false, $"The backup holds {string.Join(" and ", homeless)}, which this service does not have any more, so nothing was changed. Add it again and deploy, then restore.", 1);
+            var known = roots.Where(r => data.Any(d => d.Name == r)).ToList();
+            // A move brings everything that lies around, also volumes which an earlier version of the stack used. Those stay behind.
+            if (homeless.Count > 0 && !t.Whole) return new TaskDone(t.TaskId, false, $"The backup holds {string.Join(" and ", homeless)}, which this service does not have any more, so nothing was changed. Add it again and deploy, then restore.", 1);
+            var behind = homeless.Count > 0 ? $"Left behind, because it is not used any more: {string.Join(" and ", homeless)}." : "";
+            if (known.Count == 0) return new TaskDone(t.TaskId, true, behind, 0);
             if (!await Docker.HasImage(Tools, ct)) await Docker.Pull(Tools, null, null, ct);
             var filled = data.Where(d => roots.Contains(d.Name)).ToList(); // what the backup does not know stays as it is
             var room = Spare() + await SizeOf(t.ServiceId!, filled, ct);
             if (bytes > room) return new TaskDone(t.TaskId, false, $"Not enough room on this server, so nothing was changed: the backup unpacks to {Text.Bytes(bytes)} and {Text.Bytes(Math.Max(0, room))} can be used.", 1);
-            var script = t.Engine == "redis" ? "rm -rf /data/data/* && gunzip -c /in.gz > /data/data/dump.rdb" : "for d in /data/*; do find \"$d\" -mindepth 1 -delete || exit 1; done; tar -xzf /in.gz -C /data";
+            var script = t.Engine == "redis" ? "rm -rf /data/data/* && gunzip -c /in.gz > /data/data/dump.rdb" : "for d in /data/*; do find \"$d\" -mindepth 1 -delete || exit 1; done; tar -xzf /in.gz -C /data \"$@\"";
             // From here on only its own limit ends it. If the agent stops, the container goes on and the next agent waits for it.
             using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(t.TimeoutSeconds));
-            var r = await Reconciler.Still(t.ServiceId!, true, () => Toolbox(t.ServiceId!, filled, "rw", [$"{file}:/in.gz:ro"], ["sh", "-c", script], limit.Token), ct);
-            return new TaskDone(t.TaskId, r.Ok, r.Ok ? "Restored." : Text.Clip(r.Err, 1000), r.Code);
+            var r = await Reconciler.Still(t.ServiceId!, true, () => Toolbox(t.ServiceId!, filled, "rw", [$"{file}:/in.gz:ro"], ["sh", "-c", script, "sh", .. homeless.Count > 0 ? known.Select(k => "./" + k) : []], limit.Token), ct);
+            return new TaskDone(t.TaskId, r.Ok, r.Ok ? t.Whole ? behind : "Restored." : Text.Clip(r.Err, 1000), r.Code);
         }
         finally { File.Delete(file); }
     }

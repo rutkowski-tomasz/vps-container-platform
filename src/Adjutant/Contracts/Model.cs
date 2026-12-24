@@ -275,7 +275,8 @@ public sealed record Activity
 }
 
 /// <param name="WasStopped">What <see cref="Service.Stopped"/> goes back to; it is set while the files are copied.</param>
-public sealed record Move(string To, bool WasStopped);
+/// <param name="HandedOver">Its data has arrived and it starts in the new place. The old one keeps its stopped containers until that is certain.</param>
+public sealed record Move(string To, bool WasStopped, string From = "", bool HandedOver = false);
 
 public sealed record BackupRun
 {

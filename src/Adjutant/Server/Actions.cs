@@ -252,7 +252,7 @@ public sealed partial class Actions
             "backup.restore" => $"Overwrite the data of {s} with {(V("backup") is { Length: > 0 } b ? $"backup {b}" : "its latest backup")}{(On("skipCopy") ? ", without keeping a copy of what is there now" : "")}",
             "secret.set" => $"{(V("value").Length == 0 ? "Remove" : "Store")} the credential {V("name")}",
             "registry.set" when V("password").Length == 0 => $"Remove the login for {V("host")}",
-            "storage.set" => V("endpoint").Length == 0 ? "Stop copying backups to object storage" : $"Send all backups to {V("bucket")} at {V("endpoint")}",
+            "storage.set" => V("endpoint").Trim().Length == 0 ? "Stop copying backups to object storage" : $"Send all backups to {V("bucket")} at {V("endpoint")}",
             "channel.add" => V("type") == "email" ? $"Send alerts by {V("target")}" : $"Send alerts to {V("type")}, {V("target")}",
             "settings.update" => $"Change the settings {string.Join(", ", others)}",
             "token.create" => $"Create an access token for {V("name")}, for {(V("scope") is { Length: > 0 } sc ? sc : "write")} actions",
@@ -260,7 +260,7 @@ public sealed partial class Actions
             "node.join" => "Invite a new server",
             "node.provision" => $"Order a {V("type")} server, which costs money every month",
             "node.drain" => $"Move everything off {V("node")}{(On("withData") ? ", data included" : " that keeps no data")}",
-            "node.remove" => $"Remove the server {V("node")}",
+            "node.remove" => $"Remove the server {V("node")}{(On("force") ? ", and give up all data that is only there" : "")}",
             _ => $"{def.Description.Split(". ")[0].TrimEnd('.')}{(a.Count == 0 ? "" : $" ({string.Join(", ", a.Where(p => p.Value is not null).Select(p => $"{p.Key} {V(p.Key)}"))})")}",
         };
     }
