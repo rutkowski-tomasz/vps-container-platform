@@ -75,6 +75,26 @@ test("MCP, both protocol eras", async () => {
   expect((await fetch(URL_ + "/mcp", { headers: auth })).status).toBe(405);
 }, T);
 
+test("a stack that reaches for the server needs a person, whatever the token may do in its project", async () => {
+  const yaml = "services:\n  app:\n    image: ${IMAGE:-traefik/whoami:latest}\n    cap_add: [SYS_PTRACE]\n    volumes: ['${WHERE:-./data}:/data']\n", harmless = yaml.replace(/ +cap_add.*\n/, "");
+  const maker = await token({ name: "maker", scope: "write", project: "reach" }), blunt = await token({ name: "blunt", scope: "write", project: "reach", askAbove: false }), all = await token({ name: "all in one project", scope: "destructive", project: "reach" });
+  expect((await fails(call("compose.deploy", { name: "s", project: "reach", yaml }, { token: blunt }))).message).toContain("SYS_PTRACE");
+  for (const t of [maker, all]) expect((await call("compose.deploy", { name: "s", project: "reach", yaml }, { token: t })).data.pending).toBe(true);
+  const card = (await call("approval.list")).data.find((a: any) => a.by.name === "maker");
+  expect(card.summary).toContain("control the server: app gets the kernel capability SYS_PTRACE");
+  expect((await call("service.list")).text).not.toContain("reach/s"); // nothing happened before the answer
+  expect((await call("approval.decide", { id: card.id, approve: true })).data?.ok).not.toBe(false);
+  // Agreeing once is not agreeing to every later version of it.
+  expect((await call("service.update", { service: "reach/s", env: { IMAGE: "alpine" } }, { token: maker })).data.pending).toBe(true);
+  expect((await call("job.set", { service: "reach/s", name: "j", schedule: "0 0 1 1 *", command: "id" }, { token: maker })).data.pending).toBe(true);
+  // Without such wishes a project token is enough, until a variable changes what the file means.
+  await call("compose.deploy", { name: "calm", project: "reach", yaml: harmless }, { token: maker });
+  expect((await fails(call("service.update", { service: "reach/calm", env: { WHERE: "/" } }, { token: blunt }))).message).toContain("uses / of the server");
+  expect((await fails(call("service.create", { name: "thief", project: "reach", image: "adj/shop-api:dep_1" }, { token: maker }))).status).toBe(403);
+  for (const what of ["settings.get", "token.list", "cost.report", "node.join"]) expect((await fails(call(what, {}, { token: maker }))).status).toBe(403);
+  for (const name of ["s", "calm"]) await call("service.delete", { service: "reach/" + name, deleteData: true });
+}, T);
+
 test("a wrong or missing argument is said, never ignored", async () => {
   expect((await fails(call("service.update", { service: "access/target", memory: 128 }))).message).toContain("no argument 'memory'");
   expect((await fails(call("service.get", {}))).message).toContain("missing service");

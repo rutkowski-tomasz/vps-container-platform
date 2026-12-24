@@ -21,7 +21,7 @@ public sealed partial class Actions
         Add("approval.get", Risk.Read, "The decision on an approval request, and the result if it ran", A.IdArgs, (c, a) => { var x = _c.Store.Approvals.Get(a.Id); if (c.Actor.Kind != ActorKind.Human && x.By.TokenId != c.Token?.Id) throw new Refusal("That request belongs to another token.", 403); return new Reply(x.Status == ApprovalStatus.Pending ? "Still waiting for a human." : $"{Text.Enum(x.Status)}{(x.DecidedBy is null ? "" : $" by {x.DecidedBy}")}.{(x.Result is null ? "" : "\n" + _c.Actions.ResultFor(x, c.Token?.Id))}", J.Node(x with { Result = _c.Actions.ResultFor(x, c.Token?.Id) }, J.Wire.Approval)); });
         Add("approval.decide", Risk.Destructive, "Allow or deny a waiting action. Humans only", A.DecideArgs, (c, a) => c.Actor.Kind == ActorKind.Human ? Decide(a.Id, a.Approve, c.Actor, c.Ct) : throw new Refusal("Only a signed-in person can decide this.", 403), fleet: true);
 
-        Add("activity.list", Risk.Read, "Who did what, newest first", A.ActivityArgs, (c, a) => { var l = _c.Store.RecentActivity(Math.Clamp(a.Limit, 1, 200)).Where(x => a.Subject is null || x.Subject?.Contains(a.Subject, StringComparison.OrdinalIgnoreCase) == true).ToList(); return new Reply(string.Join("\n", l.Select(x => $"{Text.Ago(x.At),-9} {x.By.Name,-14} {x.Text}")), J.Array(l, J.Wire.Activity)); }, fleet: true);
+        Add("activity.list", Risk.Read, "Who did what, newest first", A.ActivityArgs, (c, a) => { var l = _c.Store.RecentActivity(Math.Clamp(a.Limit, 1, 200)).Where(x => c.Token?.Project is not { } p || x.By.TokenId == c.Token.Id || x.Subject?.StartsWith(p + "/", StringComparison.Ordinal) == true).Where(x => a.Subject is null || x.Subject?.Contains(a.Subject, StringComparison.OrdinalIgnoreCase) == true).ToList(); return new Reply(string.Join("\n", l.Select(x => $"{Text.Ago(x.At),-9} {x.By.Name,-14} {x.Text}")), J.Array(l, J.Wire.Activity)); });
 
         Add("cost.report", Risk.Read, "What the fleet costs per month, per project, and what could be saved", A.NoArgs, (c, _) => _c.Advisor.CostReport(), fleet: true);
         Add("advice.list", Risk.Read, "Concrete suggestions to save money or avoid trouble, each with the action that carries it out", A.NoArgs, (c, _) => { var l = _c.Advisor.All(); return new Reply(l.Count == 0 ? "Nothing to suggest right now." : string.Join("\n", l.Select(x => $"{x.Id}  {x.Title}. {x.Detail}{(x.Action is null ? "" : $"  → {x.Action} {x.Args?.ToJsonString()}")}")), new JsonArray([.. l.Select(x => (JsonNode?)x.ToJson())])); }, fleet: true);
@@ -31,7 +31,7 @@ public sealed partial class Actions
             if (x.Action is null) throw new Refusal("This one needs a person; there is no action to run.");
             using var doc = JsonDocument.Parse(x.Args?.ToJsonString() ?? "{}");
             return await Invoke(x.Action, doc.RootElement, c.Actor, c.Token, c.Ct) with { Activity = "" }; // recorded by the action itself
-        });
+        }, fleet: true);
 
         Add("manifest.plan", Risk.Read, "Compare a desired project description with reality, without changing anything", A.ManifestArgs, (c, a) => { var p = Manifest.Plan(_c, c, a.Manifest, a.Prune); return new Reply(p.Describe(), new JsonObject { ["hash"] = p.Hash, ["changes"] = p.Steps.Count }); });
         Add("manifest.apply", Risk.Write, "Make a project match its description. Pass the plan hash to be sure nothing changed in between", A.ManifestArgs, async (c, a) =>

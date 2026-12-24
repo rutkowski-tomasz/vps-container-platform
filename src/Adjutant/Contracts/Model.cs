@@ -41,6 +41,8 @@ public sealed record Source
     public string? Credential { get; init; }
     public string? Compose { get; init; }
     public string? Template { get; init; }
+    /// <summary>What this stack may do to the server itself, in words, as agreed to by a person or by somebody who may do anything.</summary>
+    public IReadOnlyList<string>? Reach { get; init; }
 }
 
 public sealed record BuildSpec

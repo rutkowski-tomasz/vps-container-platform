@@ -24,6 +24,19 @@ public sealed record Call(Control C, Actor Actor, ApiToken? Token, CancellationT
     /// <summary>Records what was done before the slow part, so that the trail reads in the order things happened.</summary>
     public Action<string> Note { get; init; } = _ => { };
 
+    /// <summary>What a person agreed to when they allowed this very call.</summary>
+    public IReadOnlyList<string> Allowed { get; init; } = [];
+
+    /// <summary>An image that was built here belongs to the service it was built for.</summary>
+    public string? Image(string? image) => Token?.Project is { } p && image?.TrimStart().StartsWith("adj/", StringComparison.Ordinal) == true ? throw new Refusal($"{image} was built here for another service. This token is limited to project '{p}'.", 403) : image;
+
+    /// <summary>Reaching outside a project takes a person, or a token that is trusted with the whole server.</summary>
+    public void MayReach(IReadOnlyList<string> reach)
+    {
+        if (Token is null || Token is { Scope: Risk.Destructive, Project: null, Id: not "" } || reach.All(Allowed.Contains)) return;
+        throw new NeedsPerson(reach);
+    }
+
     public Service Service(string reference)
     {
         var s = C.Find(reference);
@@ -129,7 +142,7 @@ public sealed partial class Actions
             var near = Search(name).Take(4).Select(a => a.Name).ToList();
             throw new Refusal($"There is no action '{name}'.{(near.Count > 0 ? $" Did you mean {string.Join(", ", near)}?" : " GET /api lists them all.")}", 404);
         }
-        if (token?.Project is not null && def.FleetWide && def.Risk != Risk.Read) throw new Refusal($"{name} affects the whole fleet; this token is limited to project '{token.Project}'.", 403);
+        if (token?.Project is not null && def.FleetWide) throw new Refusal($"{name} is about the whole fleet; this token is limited to project '{token.Project}'.", 403);
         // Never queued: an agent asking to approve its own request is not a question for anybody.
         if (def.Name == "approval.decide" && actor.Kind != ActorKind.Human) throw new Refusal("Only a person can decide this.", 403);
         if (token is not null && def.Risk > token.Scope)
@@ -138,15 +151,20 @@ public sealed partial class Actions
             if (!token.AskAbove) throw new Refusal($"This token may only run {Text.Enum(token.Scope)} actions; {name} is {Text.Enum(def.Risk)}.", 403);
             return await Ask(def, args, actor, token, ct, patience, why);
         }
-        return await Run(def, args, actor, token, ct);
+        try { return await Run(def, args, actor, token, ct); }
+        catch (NeedsPerson e)
+        {
+            if (token is not { AskAbove: true }) throw new Refusal($"This token may not give anything access to the server itself: {e.Message}.", 403);
+            return await Ask(def, args, actor, token, ct, patience, why, e.Reasons);
+        }
     }
 
-    private async Task<Reply> Run(ActionDef def, JsonElement args, Actor actor, ApiToken? token, CancellationToken ct)
+    private async Task<Reply> Run(ActionDef def, JsonElement args, Actor actor, ApiToken? token, CancellationToken ct, IReadOnlyList<string>? allowed = null)
     {
         try
         {
             var logged = def.Risk != Risk.Read && def.Name is not ("ask" or "approval.decide");
-            var reply = await def.Run(new Call(_c, actor, token, ct) { Note = line => { if (logged) _c.Say(actor, def.Name, Subject(args), line); } }, args);
+            var reply = await def.Run(new Call(_c, actor, token, ct) { Allowed = allowed ?? [], Note = line => { if (logged) _c.Say(actor, def.Name, Subject(args), line); } }, args);
             if (logged && reply.Activity is not "") _c.Say(actor, def.Name, Subject(args), FirstLine(reply.Activity ?? $"Ran {def.Name}."));
             return reply;
         }
@@ -158,7 +176,7 @@ public sealed partial class Actions
 
     // ── Approvals ───────────────────────────────────────────────────────────
 
-    private async Task<Reply> Ask(ActionDef def, JsonElement args, Actor actor, ApiToken token, CancellationToken ct, TimeSpan patience, string? why)
+    private async Task<Reply> Ask(ActionDef def, JsonElement args, Actor actor, ApiToken token, CancellationToken ct, TimeSpan patience, string? why, IReadOnlyList<string>? reach = null)
     {
         var raw = args.ValueKind == JsonValueKind.Undefined ? "{}" : args.GetRawText();
         var text = args.ValueKind == JsonValueKind.Undefined ? "{}" : Redaction.Arguments(args);
@@ -173,8 +191,8 @@ public sealed partial class Actions
             if (approval is null)
             {
                 isNew = true;
-                approval = new Approval { Id = Ids.New("apr"), Action = def.Name, Args = text, Summary = Describe(def, text), By = actor, Why = Text.Clip(why, 500), CreatedAt = DateTimeOffset.UtcNow };
-                _c.Store.SetValue("approval:" + approval.Id, _c.Vault.Seal(new JsonObject { ["args"] = raw, ["project"] = token.Project }.ToJsonString()));
+                approval = new Approval { Id = Ids.New("apr"), Action = def.Name, Args = text, Summary = Describe(def, text) + (reach is null ? "" : $". It would control the server: {string.Join("; ", reach)}"), By = actor, Why = Text.Clip(why, 500), CreatedAt = DateTimeOffset.UtcNow };
+                _c.Store.SetValue("approval:" + approval.Id, _c.Vault.Seal(new JsonObject { ["args"] = raw, ["project"] = token.Project, ["reach"] = reach is null ? null : new JsonArray([.. reach.Select(r => (JsonNode?)r)]) }.ToJsonString()));
                 _c.Store.Approvals.Put(approval);
             }
             if (!_pending.TryGetValue(approval.Id, out done!)) _pending[approval.Id] = done = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -188,10 +206,10 @@ public sealed partial class Actions
     }
 
     /// <summary>What was really asked, sealed on disk, so a decision still works after a restart.</summary>
-    private (string Args, string? Project)? Recall(string id)
+    private (string Args, string? Project, string[] Reach)? Recall(string id)
     {
         if (_c.Store.GetValue("approval:" + id) is not { Length: > 0 } saved) return null;
-        try { var o = JsonNode.Parse(_c.Vault.Unseal(saved))!; return (o["args"]!.GetValue<string>(), o["project"]?.GetValue<string>()); }
+        try { var o = JsonNode.Parse(_c.Vault.Unseal(saved))!; return (o["args"]!.GetValue<string>(), o["project"]?.GetValue<string>(), [.. (o["reach"] as JsonArray ?? []).Select(r => r!.GetValue<string>())]); }
         catch (System.Security.Cryptography.CryptographicException) { return null; } // the master key was replaced
     }
 
@@ -239,7 +257,7 @@ public sealed partial class Actions
     {
         var a = _c.Store.Approvals.Get(id);
         if (a.Status != ApprovalStatus.Pending) throw new Refusal($"This request was already {Text.Enum(a.Status)}.", 409);
-        (string Args, string? Project)? saved;
+        (string Args, string? Project, string[] Reach)? saved;
         TaskCompletionSource<Reply>? done;
         lock (_gate)
         {
@@ -266,7 +284,8 @@ public sealed partial class Actions
         _c.Say(by, "approved", a.By.Name, $"Allowed {a.By.Name}: {a.Summary}.");
         Reply reply;
         using var doc = JsonDocument.Parse(saved.Value.Args);
-        try { reply = await Run(_all[a.Action], doc.RootElement, a.By, token, ct); }
+        try { reply = await Run(_all[a.Action], doc.RootElement, a.By, token, ct, saved.Value.Reach); }
+        catch (NeedsPerson e) { var text = $"Allowed, but it now asks for more than you agreed to: {e.Message}. Ask again."; reply = new Reply(text, new JsonObject { ["ok"] = false }, text); }
         catch (Refusal e) { var text = "Approved, but it failed: " + e.Message; reply = new Reply(text, new JsonObject { ["ok"] = false }, text); }
         var open = reply.Activity is { Length: > 0 } line ? line : reply.Failed ? Text.Clip(reply.Text, 2000) : "Done.";
         // The whole answer may be the very credential that was asked for. It is kept for the one who asked, sealed, for a day.
