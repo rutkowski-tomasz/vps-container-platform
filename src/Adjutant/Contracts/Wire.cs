@@ -54,6 +54,9 @@ public sealed record Route
     public string? ComposeService { get; init; }
     public string? RedirectTo { get; init; }
     public string? BasicAuth { get; init; }
+    /// <summary>Requests one client may make per minute. 0 = no limit.</summary>
+    public int RateLimit { get; init; }
+    [JsonIgnore] public string LimitKey => field ??= Host + PathPrefix;
     /// <summary>Nodes holding replicas; the edge prefers itself and forwards to peers otherwise.</summary>
     public IReadOnlyList<string> Nodes { get; set; } = [];
     public bool Panel { get; init; }
@@ -126,6 +129,8 @@ public sealed record BuildRequest : LinkMessage
     public required string ServiceId { get; init; }
     public required string ServiceName { get; init; }
     public required string Project { get; init; }
+    /// <summary>Nothing to build: find out which exact version this name stands for right now, and fetch it.</summary>
+    public string? Image { get; init; }
     public string? Repo { get; init; }
     public string? Ref { get; init; }
     public string? Commit { get; init; }

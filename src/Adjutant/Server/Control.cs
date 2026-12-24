@@ -88,8 +88,10 @@ public sealed class Control : IAsyncDisposable
         foreach (var n in Store.Nodes.All.Where(n => !n.Local && n.Status == NodeStatus.Online).ToList()) Store.Nodes.Edit(n.Id, x => x with { LastSeen = DateTimeOffset.UtcNow }); // grace period to reconnect
         Local.Out = m => Hub.Receive(Planner.LocalNode, m);
         Local.Start();
+        var recovered = Recovery.Begin(this, facts.PublicIp);
         Hub.Attach(Planner.LocalNode, new LocalConnection(Local), facts);
         Deployer.Resume();
+        if (recovered) _ = Task.Run(async () => { try { await Recovery.Finish(this, _stop.Token); } catch (Exception e) when (e is not OperationCanceledException) { Log.Error("recovery", "finish", e); } });
         _ = Clock();
         DomainsChanged();
     }
@@ -136,17 +138,10 @@ public sealed class Control : IAsyncDisposable
         foreach (var b in Store.Backups.All) if (b.Location?.StartsWith("local:", StringComparison.Ordinal) == true) keep.Add(b.Location[6..]);
         Blobs.Sweep(keep);
         Store.Housekeep();
-        if (ObjectStorage() is { } s3)
-        {
-            // Losing the control plane must not mean losing the fleet. master.key stays out: keep that one yourself.
-            var file = Path.Combine(DataDir, "state-copy.db");
-            Store.SnapshotTo(file);
-            await using (var from = File.OpenRead(file)) await using (var to = new GZipStream(File.Create(file + ".gz"), CompressionLevel.Optimal)) await from.CopyToAsync(to);
-            await s3.Client.Put($"{s3.Prefix}/state/{DateTimeOffset.UtcNow:yyyyMMdd}.db.gz", file + ".gz", _stop.Token);
-            File.Delete(file); File.Delete(file + ".gz");
-            foreach (var (key, _) in (await s3.Client.List($"{s3.Prefix}/state/", _stop.Token)).OrderByDescending(x => x.Key, StringComparer.Ordinal).Skip(14)) await s3.Client.Delete(key, _stop.Token);
-        }
+        if (ObjectStorage() is { } s3) await Recovery.Save(this, s3.Client, s3.Prefix, _stop.Token);
     }
+
+    public Task SaveState(CancellationToken ct) => ObjectStorage() is { } s3 ? Recovery.Save(this, s3.Client, s3.Prefix, ct) : throw new Refusal("Connect object storage first: backup.target", 409);
 
     public void DomainsChanged() { Planner.Push(); _domains.Change(1500, Timeout.Infinite); }
 
@@ -309,7 +304,7 @@ public sealed class Control : IAsyncDisposable
     /// <summary>Built images live where they were built. Before other nodes need one, get a copy to the control plane.</summary>
     public void EnsureImageBlob(Service s, IReadOnlyList<string> nodes)
     {
-        if (s.ActiveDeployment is not { } id || Store.Deployments.Find(id) is not { BuiltOn: { } origin, Image: { } image } d || nodes.All(n => n == origin)) return;
+        if (s.ActiveDeployment is not { } id || Store.Deployments.Find(id) is not { BuiltOn: { } origin, Image: { } image } d || !image.StartsWith("adj/", StringComparison.Ordinal) || nodes.All(n => n == origin)) return;
         if (File.Exists(Blobs.PathOf($"image-{d.Id}"))) return;
         lock (_exporting) if (!_exporting.Add(d.Id)) return;
         _ = Task.Run(async () =>

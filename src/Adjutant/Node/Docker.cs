@@ -337,6 +337,18 @@ public sealed class Docker : IDisposable
         return res.IsSuccessStatusCode;
     }
 
+    /// <summary>The name that will always mean this exact image, such as nginx@sha256:…, or null for one that never came from a registry.</summary>
+    public async Task<string?> PinnedName(string image, CancellationToken ct = default)
+    {
+        using var res = await Send(HttpMethod.Get, $"/images/{Uri.EscapeDataString(image)}/json", null, ct, HttpStatusCode.NotFound);
+        if (!res.IsSuccessStatusCode) return null;
+        using var doc = JsonDocument.Parse(await res.Content.ReadAsStreamAsync(ct));
+        if (!doc.RootElement.TryGetProperty("RepoDigests", out var list) || list.ValueKind != JsonValueKind.Array) return null;
+        static string Short(string name) => name.Replace("docker.io/", "", StringComparison.Ordinal).Replace("library/", "", StringComparison.Ordinal);
+        var name = SplitImage(image).Name;
+        return list.EnumerateArray().Select(d => d.GetString()!).FirstOrDefault(d => Short(SplitImage(d).Name) == Short(name)) is { } known ? $"{name}@{SplitImage(known).Tag}" : null;
+    }
+
     public async Task Pull(string image, RegistryLogin? login, Action<string>? progress, CancellationToken ct = default)
     {
         var (name, tag) = SplitImage(image);

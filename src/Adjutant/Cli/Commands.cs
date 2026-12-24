@@ -115,6 +115,9 @@ public static class Commands
           adj install server|agent         install as a systemd service
           adj setup-link                   print the first-run link again
           adj reset-password               set a new owner password
+          adj recovery-key                 print the key that opens the backups of this control plane
+          adj recover --bucket …           rebuild a lost control plane from its backup
+          adj rehome <url>                 tell this server where the control plane moved to
           adj version
 
         Add --json for machine-readable output. ADJ_URL and ADJ_TOKEN override the saved login.
@@ -161,6 +164,17 @@ public static class Commands
             case "join": return await JoinFleet(args);
             case "install": return await Install.Run(args.FirstOrDefault() ?? "", Option(args, "--data") ?? Env("ADJ_DATA", "/var/lib/adjutant"));
             case "login": return await Login(args);
+            case "recovery-key":
+                var keyFile = Path.Combine(Env("ADJ_DATA", "/var/lib/adjutant"), "master.key");
+                Console.WriteLine(File.ReadAllText(keyFile).Trim());
+                Console.Error.WriteLine("Keep this somewhere other than this server, for example in a password manager. It opens every secret in the backups."); return 0;
+            case "recover": return await Recover(args, Env("ADJ_DATA", "/var/lib/adjutant"));
+            case "rehome":
+                var home = Env("ADJ_DATA", "/var/lib/adjutant");
+                var member = Membership.Load(home) ?? throw new Refusal("This server has not joined a fleet.");
+                (member with { Url = Need(args, "address").TrimEnd('/') }).Save(home);
+                if (Directory.Exists("/run/systemd/system")) await Proc.Run("systemctl", ["restart", "adjutant"], TimeSpan.FromSeconds(60));
+                Console.WriteLine($"This server now reports to {args[0].TrimEnd('/')}."); return 0;
         }
 
         using var r = Remote.Open();
@@ -190,11 +204,39 @@ public static class Commands
                 var password = Console.ReadLine() ?? "";
                 using (var res = await r.Http.PostAsync("/api/auth/reset", new StringContent(new JsonObject { ["password"] = password }.ToJsonString(), Encoding.UTF8, "application/json")))
                     if (!res.IsSuccessStatusCode) throw new Refusal(JsonNode.Parse(await res.Content.ReadAsStringAsync())?["error"]?.GetValue<string>() ?? "Failed.");
-                Console.WriteLine("Done. All sessions were signed out."); return 0;
+                Console.WriteLine("Done. All sessions were signed out, and two-step sign-in is off until you set it up again."); return 0;
             case "call": command = Need(args, "action"); args.RemoveAt(0); break;
         }
         if (!command.Contains('.') && command is not ("overview" or "briefing")) { Console.Error.WriteLine($"There is no command '{command}'. Try: adj help"); return 2; }
         return await Print(r, command, await Arguments(r, command, args), json);
+    }
+
+    private static async Task<int> Recover(List<string> args, string data)
+    {
+        string Ask(string what, string? given)
+        {
+            if (given is { Length: > 0 }) return given;
+            if (Console.IsInputRedirected) throw new Refusal($"{what} is missing.");
+            Console.Error.Write(what + ": ");
+            return Console.ReadLine()?.Trim() is { Length: > 0 } v ? v : throw new Refusal($"{what} is missing.");
+        }
+        data = Option(args, "--data") ?? data;
+        var target = new S3Settings { Endpoint = Ask("Storage endpoint", Option(args, "--endpoint")), Bucket = Ask("Bucket", Option(args, "--bucket")), Region = Option(args, "--region") ?? "auto", Prefix = Option(args, "--prefix") ?? "adjutant", AccessKey = Ask("Access key", Option(args, "--access-key")) };
+        // Secrets are asked for or come from the environment: arguments show up in the process list.
+        var secret = Ask("Secret key", Environment.GetEnvironmentVariable("ADJ_S3_SECRET"));
+        var key = Ask("Recovery key", Environment.GetEnvironmentVariable("ADJ_RECOVERY_KEY"));
+        var systemd = Directory.Exists("/run/systemd/system") && File.Exists("/etc/systemd/system/adjutant.service");
+        var replace = Flag(args, "--replace");
+        Directory.CreateDirectory(data);
+        if (systemd) await Proc.Run("systemctl", ["stop", "adjutant"], TimeSpan.FromSeconds(60));
+        try { await Server.Recovery.Fetch(data, key, target, secret, replace); }
+        finally { if (systemd) await Proc.Run("systemctl", ["start", "adjutant"], TimeSpan.FromSeconds(60)); }
+        Console.WriteLine($"""
+            The control plane is back{(systemd ? "" : ". Start it with: adj server")}. It now builds its services again and restores their data; `adj ls` shows how far it is.
+            If it answered to a domain name, point that at this server. If not, run this on every other server:
+              sudo adj rehome https://<address of this server>:7700
+            """);
+        return 0;
     }
 
     private static string Need(List<string> args, string what) => args.Count > 0 ? args[0] : throw new Refusal($"Which {what}?");

@@ -526,7 +526,9 @@ public sealed class Reconciler(Docker docker, Runtimes runtimes, string dataDir,
             StackFiles.Write(w.Compose!, dir);
             // Pull first: the running stack stays up during the slow part.
             var pull = await Compose(w, ["pull", "--quiet", "--ignore-buildable"], TimeSpan.FromMinutes(20), ct);
-            var up = pull.Ok ? await Compose(w, ["up", "-d", "--remove-orphans", "--wait-timeout", w.Health.GraceSeconds.ToString()], TimeSpan.FromMinutes(10), ct) : pull;
+            // A registry that is down is no reason to refuse images that are already here.
+            var up = await Compose(w, ["up", "-d", "--remove-orphans", "--wait-timeout", w.Health.GraceSeconds.ToString(), .. pull.Ok ? Array.Empty<string>() : ["--pull", "never"]], TimeSpan.FromMinutes(10), ct);
+            if (!up.Ok && !pull.Ok) up = pull;
             if (!up.Ok)
             {
                 _failed[w.ServiceId] = hash;

@@ -84,6 +84,7 @@ public sealed class Panel(Control c)
             case "/api/auth/setup": await Json(ctx, _auth.Setup(ctx, await Body(ctx))); return;
             case "/api/auth/login": await Json(ctx, _auth.Login(ctx, await Body(ctx))); return;
             case "/api/auth/password": await Json(ctx, _auth.ChangePassword(ctx, await Body(ctx))); return;
+            case "/api/auth/two-step": await Json(ctx, _auth.TwoStep(ctx, await Body(ctx))); return;
             case "/api/auth/logout": await Body(ctx); _auth.Logout(ctx); await Json(ctx, new JsonObject()); return;
             case "/api/auth/reset": await Json(ctx, Reset(Who(ctx), await Body(ctx))); return;
             case "/api/upload": await Upload(ctx); return;
@@ -113,7 +114,7 @@ public sealed class Panel(Control c)
         var password = body["password"]?.GetValue<string>() ?? "";
         if (password.Length < 10) throw new Refusal("Use at least 10 characters.");
         var user = c.Store.Users.All.FirstOrDefault() ?? throw new Refusal("There is no owner yet. Run: sudo adj setup-link", 409);
-        c.Store.Users.Put(user with { PasswordHash = Secrets.HashPassword(password) });
+        c.Store.Users.Put(user with { PasswordHash = Secrets.HashPassword(password), TotpSecret = null, RecoveryCodes = [] }); // whoever lost the phone comes this way too
         c.Store.DropSessionsOf(user.Id);
         return new JsonObject { ["user"] = user.Name };
     }

@@ -170,18 +170,25 @@ public sealed partial class Actions
 
         // ── Addresses, jobs, releases ───────────────────────────────────────
 
-        Add("domain.add", Risk.Write, "Give a service a hostname. HTTPS is arranged automatically", A.DomainArgs, (c, a) =>
+        Add("domain.add", Risk.Write, "Give a service a hostname, or change one it has. HTTPS is arranged automatically", A.DomainArgs, (c, a) =>
         {
             var s = c.Service(a.Service);
             var host = CleanHost(a.Host);
             var path = a.Path.StartsWith('/') ? a.Path : "/" + a.Path;
             if (_c.Store.Services.All.FirstOrDefault(x => x.Domains.Any(d => d.Host == host && d.PathPrefix == path)) is { } owner && owner.Id != s.Id) throw new Refusal($"{host}{(path == "/" ? "" : path)} already belongs to {owner.Project}/{owner.Name}.", 409);
             if (_c.Planner.PanelHosts(_c.Store.Settings).Contains(host)) throw new Refusal($"{host} is the address of Adjutant itself.", 409);
-            var auth = a.BasicAuth?.Split(':', 2) is [var u, var p] ? $"{u}:{Secrets.Sha256(p)}" : a.BasicAuth is null ? null : throw new Refusal("basicAuth must look like user:password.");
-            var d = new Domain { Host = host, PathPrefix = path, Port = a.Port, ComposeService = a.Container ?? s.Domains.FirstOrDefault()?.ComposeService, RedirectTo = a.RedirectTo, BasicAuth = auth };
+            var old = s.Domains.FirstOrDefault(x => x.Host == host && x.PathPrefix == path);
+            var auth = a.BasicAuth is "" ? null : a.BasicAuth?.Split(':', 2) is [var u, var p] ? $"{u}:{Secrets.Sha256(p)}" : a.BasicAuth is null ? old?.BasicAuth : throw new Refusal("basicAuth must look like user:password.");
+            if (a.RateLimit is < 0 or > 1_000_000) throw new Refusal("rateLimit counts requests per minute, from 0 (no limit) to 1000000.");
+            // What is not mentioned stays as it was; an empty text or 0 clears it.
+            var d = (old ?? new Domain { Host = host, PathPrefix = path, ComposeService = s.Domains.FirstOrDefault()?.ComposeService }) with { BasicAuth = auth, RateLimit = a.RateLimit ?? old?.RateLimit ?? 0 };
+            if (a.Port is { } port) d = d with { Port = port == 0 ? null : port };
+            if (a.Container is { } container) d = d with { ComposeService = container.Length == 0 ? null : container };
+            if (a.RedirectTo is { } to) d = d with { RedirectTo = to.Length == 0 ? null : to };
             _c.Store.Services.Edit(s.Id, x => x with { Domains = [.. x.Domains.Where(o => o.Host != host || o.PathPrefix != path), d] });
             _c.DomainsChanged();
             var ips = string.Join(" or ", _c.Store.Nodes.All.Where(n => n.Ip.Length > 0).Select(n => n.Ip));
+            if (old is not null) return $"Changed {host}{(path == "/" ? "" : path)} on {s.Project}/{s.Name}.{(d.RateLimit > 0 ? $" One client may make {d.RateLimit} requests per minute." : "")}";
             return new Reply($"{host} now leads to {s.Project}/{s.Name}.{(_c.Store.Settings.DnsZoneId is null && ips.Length > 0 ? $" Point its DNS A record at {ips}." : "")}", null, $"{host} now leads to {s.Project}/{s.Name}.");
         });
 
@@ -371,7 +378,7 @@ public sealed partial class Actions
         sb.AppendLine($"runs on   {(s.Placement.Count == 0 ? "nothing yet" : string.Join(", ", s.Placement.Distinct().Select(n => _c.Store.Nodes.Find(n)?.Name ?? n)))}, {st.Running}/{s.Replicas} up{(s.SleepAfterSeconds > 0 ? $", sleeps after {s.SleepAfterSeconds / 60.0:0.#}m idle" : "")}");
         sb.AppendLine($"limits    {s.MemoryMb} MB, {s.Cpu} cpu");
         if (m is not null) sb.AppendLine($"load      cpu {m[0] / 10:0.#}%, memory {m[1]:0} MB, {m[2]:0.##} req/s, {m[3]:0.#}% errors, p95 {m[5]:0} ms");
-        foreach (var x in s.Domains) sb.AppendLine($"address   {_c.UrlOf(x)}{(x.PathPrefix == "/" ? "" : x.PathPrefix)}{(x.BasicAuth is null ? "" : " (password)")}");
+        foreach (var x in s.Domains) sb.AppendLine($"address   {_c.UrlOf(x)}{(x.PathPrefix == "/" ? "" : x.PathPrefix)}{(x.BasicAuth is null ? "" : " (password)")}{(x.RateLimit > 0 ? $" ({x.RateLimit}/min per client)" : "")}");
         if (s.Env.Count > 0) sb.AppendLine($"env       {string.Join(", ", s.Env.Select(e => e.Key))}");
         foreach (var v in s.Volumes) sb.AppendLine($"volume    {v.Name} at {v.MountPath}");
         foreach (var j in s.Jobs) sb.AppendLine($"job       {j.Name}: {j.Schedule} → {j.Command}{(j.LastRun is { } l ? $" (last {Text.Ago(l)}, exit {j.LastExit})" : "")}");
