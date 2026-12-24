@@ -7,15 +7,23 @@ using System.Text.Json.Serialization.Metadata;
 namespace Adjutant.Server;
 
 /// <summary>Every answer comes in two forms: text that is cheap to read, and data for programs.</summary>
-public sealed record Reply(string Text, JsonNode? Data = null)
+/// <param name="Activity">
+/// The sentence for the audit trail, which everybody with read access sees. A plain string is its own sentence, so return
+/// one only when it holds no credential or command output. With the constructor nothing leaks by default: leave this out
+/// and only the action's name is recorded. Empty means the action already said it through <see cref="Call.Note"/>.
+/// </param>
+public sealed record Reply(string Text, JsonNode? Data = null, string? Activity = null)
 {
-    public static implicit operator Reply(string text) => new(text);
+    public static implicit operator Reply(string text) => new(text, null, text);
     /// <summary>The action ran but what it set out to do did not work, such as a release that failed its health check.</summary>
     public bool Failed => Data is JsonObject o && o["ok"]?.GetValueKind() == JsonValueKind.False;
 }
 
 public sealed record Call(Control C, Actor Actor, ApiToken? Token, CancellationToken Ct)
 {
+    /// <summary>Records what was done before the slow part, so that the trail reads in the order things happened.</summary>
+    public Action<string> Note { get; init; } = _ => { };
+
     public Service Service(string reference)
     {
         var s = C.Find(reference);
@@ -135,11 +143,12 @@ public sealed partial class Actions
     {
         try
         {
-            var reply = await def.Run(new Call(_c, actor, token, ct), args);
-            if (def.Risk != Risk.Read && def.Name is not ("ask" or "approval.decide")) _c.Say(actor, def.Name, Subject(args), FirstLine(reply.Text));
+            var logged = def.Risk != Risk.Read && def.Name is not ("ask" or "approval.decide");
+            var reply = await def.Run(new Call(_c, actor, token, ct) { Note = line => { if (logged) _c.Say(actor, def.Name, Subject(args), line); } }, args);
+            if (logged && reply.Activity is not "") _c.Say(actor, def.Name, Subject(args), FirstLine(reply.Activity ?? $"Ran {def.Name}."));
             return reply;
         }
-        catch (Refusal e) when (def.Risk != Risk.Read) { _c.Say(actor, def.Name + " refused", Subject(args), e.Message); throw; }
+        catch (Refusal e) when (def.Risk != Risk.Read) { _c.Say(actor, def.Name + " refused", Subject(args), FirstLine(Redaction.Scrub(e.Message))); throw; }
     }
 
     private static string FirstLine(string s) => Text.Clip(s.Split('\n')[0], 240);
@@ -150,7 +159,7 @@ public sealed partial class Actions
     private async Task<Reply> Ask(ActionDef def, JsonElement args, Actor actor, ApiToken token, CancellationToken ct, TimeSpan patience, string? why)
     {
         var raw = args.ValueKind == JsonValueKind.Undefined ? "{}" : args.GetRawText();
-        var text = args.ValueKind == JsonValueKind.Undefined ? "{}" : Redact(args);
+        var text = args.ValueKind == JsonValueKind.Undefined ? "{}" : Redaction.Arguments(args);
         TaskCompletionSource<Reply> done;
         Approval? approval;
         var isNew = false;
@@ -184,29 +193,44 @@ public sealed partial class Actions
         catch (System.Security.Cryptography.CryptographicException) { return null; } // the master key was replaced
     }
 
-    /// <summary>What the card and the audit trail show. Secrets inside env and manifests are hidden wherever they are nested.</summary>
-    internal static string Redact(JsonElement args)
+    /// <summary>The request as an order a person can say yes or no to. The exact arguments are on the card as well.</summary>
+    internal static string Describe(ActionDef def, string redacted)
     {
-        static void Hide(JsonNode? n)
+        var a = JsonNode.Parse(redacted) as JsonObject ?? [];
+        string V(string k) => a[k] is { } v ? Text.Clip(v.GetValueKind() == JsonValueKind.String ? v.GetValue<string>() : v.ToJsonString(J.Wire.Options), 160) : "";
+        bool On(string k) => a[k]?.GetValueKind() == JsonValueKind.True;
+        string Of(string k) => V(k) is { Length: > 0 } v ? $"{(V("project") is { Length: > 0 } p ? p : "main")}/{v}" : "a service";
+        var s = V("service");
+        var others = a.Select(p => p.Key).Where(k => k is not ("service" or "wait" or "apply")).ToList();
+        return def.Name switch
         {
-            if (n is JsonArray a) { foreach (var x in a) Hide(x); return; }
-            if (n is not JsonObject o) return;
-            foreach (var (k, v) in o.ToList())
-            {
-                if (v is null) continue;
-                if (v.GetValueKind() == JsonValueKind.String && (k is "value" or "password" or "secretKey" or "target" or "basicAuth" || SecretName().IsMatch(k)) && !v.GetValue<string>().StartsWith("${{", StringComparison.Ordinal)) o[k] = "•••";
-                else Hide(v);
-            }
-        }
-        var root = JsonNode.Parse(args.GetRawText());
-        Hide(root);
-        return root?.ToJsonString(J.Wire.Options) ?? "{}";
-    }
-
-    private static string Describe(ActionDef def, string redacted)
-    {
-        var parts = JsonNode.Parse(redacted) is JsonObject o ? o.Where(p => p.Key is not ("wait" or "value" or "password" or "secretKey" or "target") && p.Value is not null).Select(p => $"{p.Key} {Text.Clip(p.Value!.GetValueKind() == JsonValueKind.String ? p.Value.GetValue<string>() : p.Value.ToJsonString(J.Wire.Options), 160)}") : [];
-        return $"{def.Name.Replace('.', ' ')}: {string.Join(", ", parts)}".TrimEnd(' ', ':');
+            "service.create" => $"Create {Of("name")} from {(V("image") is { Length: > 0 } i ? i : V("repo") is { Length: > 0 } r ? r : "an upload")}",
+            "service.update" => others.Count == 0 ? $"Update {s}" : $"Change {string.Join(", ", others.Select(k => k == "env" ? "variables" : k == "memoryMb" ? "memory" : k))} of {s}{(a["env"] is JsonObject env ? $" ({string.Join(", ", env.Take(6).Select(e => e.Key))})" : "")}",
+            "service.deploy" => $"Release {s}{(V("image") is { Length: > 0 } i ? $" from {i}" : V("ref") is { Length: > 0 } r ? $" at {r}" : "")}",
+            "service.rollback" => $"Roll {s} back{(V("release") is { Length: > 0 } n ? $" to release {n}" : "")}",
+            "service.restart" or "service.stop" or "service.start" => $"{char.ToUpperInvariant(def.Name[8])}{def.Name[9..]} {s}",
+            "service.scale" => $"Run {V("replicas")} replicas of {s}",
+            "service.move" => $"Move {s} to {V("node")}",
+            "service.delete" => $"Delete {s} and {(On("deleteData") ? "all its data" : "keep its volumes")}",
+            "service.exec" => $"Run “{V("command")}” inside {s}",
+            "database.create" => $"Create a {V("engine")} database {Of(a.ContainsKey("name") ? "name" : "engine")}",
+            "database.url" => $"Reveal the password and address of {s}",
+            "template.deploy" => $"Install {V("template")} from the catalogue",
+            "compose.deploy" => $"Deploy the stack {Of("name")}",
+            "domain.add" => $"Point {V("host")} at {s}",
+            "domain.remove" => $"Take {V("host")} away from {s}",
+            "backup.run" => $"Back up {s}",
+            "backup.restore" => $"Overwrite the data of {s} with {(V("backup") is { Length: > 0 } b ? $"backup {b}" : "its latest backup")}",
+            "secret.set" => $"{(V("value").Length == 0 ? "Remove" : "Store")} the credential {V("name")}",
+            "settings.update" => $"Change the settings {string.Join(", ", others)}",
+            "token.create" => $"Create an access token for {V("name")}, for {(V("scope") is { Length: > 0 } sc ? sc : "write")} actions",
+            "project.create" => $"Create the project {V("name")}",
+            "node.join" => "Invite a new server",
+            "node.provision" => $"Order a {V("type")} server, which costs money every month",
+            "node.drain" => $"Move everything off {V("node")}",
+            "node.remove" => $"Remove the server {V("node")}",
+            _ => $"{def.Description.Split(". ")[0].TrimEnd('.')}{(a.Count == 0 ? "" : $" ({string.Join(", ", a.Where(p => p.Value is not null).Select(p => $"{p.Key} {V(p.Key)}"))})")}",
+        };
     }
 
     public async Task<Reply> Decide(string id, bool approve, Actor by, CancellationToken ct)
@@ -227,7 +251,7 @@ public sealed partial class Actions
         if (!approve)
         {
             done?.TrySetResult(new Reply($"A human denied this: {a.Summary}. Do not try to reach the same result another way."));
-            _c.Say(by, "denied", a.By.Name, a.Summary);
+            _c.Say(by, "denied", a.By.Name, $"Denied {a.By.Name}: {a.Summary}.");
             return "Denied.";
         }
         // A token revoked in the meantime must not get its wish. The assistant's own token exists only in memory.
@@ -237,18 +261,26 @@ public sealed partial class Actions
             throw new Refusal("The token that asked for this has been revoked, so it was not run.", 409);
         }
         var token = new ApiToken { Id = a.By.TokenId ?? "", Name = a.By.Name, Hash = "", Scope = Risk.Destructive, Project = saved.Value.Project };
-        _c.Say(by, "approved", a.By.Name, a.Summary);
+        _c.Say(by, "approved", a.By.Name, $"Allowed {a.By.Name}: {a.Summary}.");
         Reply reply;
         using var doc = JsonDocument.Parse(saved.Value.Args);
         try { reply = await Run(_all[a.Action], doc.RootElement, a.By, token, ct); }
-        catch (Refusal e) { reply = new Reply("Approved, but it failed: " + e.Message); }
-        _c.Store.Approvals.Edit(id, x => x with { Result = Text.Clip(reply.Text, 2000) });
+        catch (Refusal e) { var text = "Approved, but it failed: " + e.Message; reply = new Reply(text, new JsonObject { ["ok"] = false }, text); }
+        var open = reply.Activity is { Length: > 0 } line ? line : reply.Failed ? Text.Clip(reply.Text, 2000) : "Done.";
+        // The whole answer may be the very credential that was asked for. It is kept for the one who asked, sealed, for a day.
+        if (reply.Text != open) _c.Store.SetValue("approval-result:" + id, _c.Vault.Seal(Text.Clip(reply.Text, 8000)));
+        _c.Store.Approvals.Edit(id, x => x with { Result = open });
         done?.TrySetResult(reply);
-        return reply;
+        return new Reply(open, reply.Failed ? new JsonObject { ["ok"] = false } : null);
     }
+
+    /// <summary>What the requester gets to read once its request ran.</summary>
+    internal string? ResultFor(Approval a, string? tokenId) =>
+        a.By.TokenId == tokenId && _c.Store.GetValue("approval-result:" + a.Id) is { } kept ? _c.Vault.Unseal(kept) : a.Result;
 
     public void ExpireOld()
     {
+        foreach (var a in _c.Store.Approvals.All.Where(a => a.DecidedAt < DateTimeOffset.UtcNow.AddHours(-24))) _c.Store.DropValue("approval-result:" + a.Id);
         foreach (var a in _c.Store.Approvals.All.Where(a => a.Status == ApprovalStatus.Pending && a.CreatedAt < DateTimeOffset.UtcNow.AddHours(-24)).ToList())
         {
             _c.Store.Approvals.Put(a with { Status = ApprovalStatus.Expired, DecidedAt = DateTimeOffset.UtcNow });

@@ -6,7 +6,11 @@ using Adjutant.Server;
 
 namespace Adjutant.Assist;
 
-public sealed record Proposal(string Action, JsonObject Args, string Summary);
+public sealed record Proposal(string Action, JsonObject Args, string Summary)
+{
+    /// <summary>Reads as a button label.</summary>
+    public string Summary { get; init; } = Summary.Length == 0 ? Summary : char.ToUpperInvariant(Summary[0]) + Summary[1..].TrimEnd('.', '?');
+}
 
 public sealed record Answer(string Speech)
 {
@@ -137,9 +141,9 @@ public sealed class Assistant
             (R(@"^(remove|delete|decommission|drop) (the )?(node|server|vps|machine) (?<rest>.+)$"), x => WithNode(x, (y, n) => Do(y, "node.remove", new() { ["node"] = n.Name }, $"remove {n.Name} from the fleet"))),
             (R(@"^(move|migrate|relocate) (?<rest>.+?) (to|onto) (?<node>.+)$"), Move),
             (R(@"^(back ?up|dump|take a backup of|make a backup of)\b"), x => WithService(x, (y, s) => Do(y, "backup.run", Ref(s), $"back up {s.Name}"))),
-            (R(@"^restore\b"), x => WithService(x, (y, s) => Do(y, "backup.restore", Ref(s), $"put {s.Name} back to its latest backup, replacing the data it has now"))),
+            (R(@"^restore\b"), x => WithService(x, (y, s) => Do(y, "backup.restore", Ref(s), $"restore the latest backup of {s.Name}", null, "It replaces the data the service has now; a safety copy is made first."))),
             (R(@"^(add|connect|point|attach|assign|use|map)\b.*?(?<host>(\*\.)?([a-z0-9-]+\.)+[a-z]{2,})\b.*?\b(to|for|on|at)\b (?<rest>.+)$"), x => WithService(x with { Text = x["rest"] }, (y, s) => Do(y, "domain.add", Ref(s, ("host", x["host"])), $"add {x["host"]} to {s.Name}"))),
-            (R(@"^(delete|remove|destroy|drop)\b"), x => WithService(x, (y, s) => Do(y, "service.delete", Ref(s), $"delete {s.Name}. Its volumes are kept"))),
+            (R(@"^(delete|remove|destroy|drop)\b"), x => WithService(x, (y, s) => Do(y, "service.delete", Ref(s), $"delete {s.Name}", null, s.Volumes.Count > 0 ? "Its volumes are kept." : null))),
             (R(@"\b(save|cheaper|optimi[sz]e|optimi[sz]ation|waste|wasting|suggest|suggestions?|advice|recommend|recommendations?|improve)\b"), F(x => Advice())),
             (R(@"\b(costs?|spend|spending|pay|paying|bill|expensive|money|budget)\b"), F(x => { var r = _c.Advisor.CostReport(); return new Answer(r.Text.Split('\n')[0]) { Go = "costs", Detail = r.Text }; })),
             (R(@"^(what|which|who|show|list)\b.*\b(memory|ram|cpu|processor|traffic|requests|busiest|biggest|heaviest|slowest)\b"), F(Top)),
@@ -206,10 +210,12 @@ public sealed class Assistant
     }
 
     /// <summary>Runs an action, or asks first when it cannot be taken back.</summary>
-    private async Task<Answer?> Do(Ctx x, string action, JsonObject args, string what, string? said = null)
+    /// <param name="what">A short order, "delete whoami": it becomes both the question and the label of the button.</param>
+    /// <param name="note">What else is good to know before saying yes.</param>
+    private async Task<Answer?> Do(Ctx x, string action, JsonObject args, string what, string? said = null, string? note = null)
     {
         var def = _c.Actions.All[action];
-        if (def.Risk == Risk.Destructive && x.Call.Actor.Kind == ActorKind.Human) return new Answer($"Shall I {what}?") { Proposal = new Proposal(action, args, what) };
+        if (def.Risk == Risk.Destructive && x.Call.Actor.Kind == ActorKind.Human) return new Answer($"Shall I {what}?{(note is null ? "" : " " + note)}") { Proposal = new Proposal(action, args, what) };
         return await Run(x, action, args, said);
     }
 
@@ -335,7 +341,7 @@ public sealed class Assistant
     {
         var args = new JsonObject { ["type"] = x["type"] };
         if (x["region"].Length > 0) args["region"] = x["region"];
-        return Do(x, "node.provision", args, $"order a {x["type"]}{(x["region"].Length > 0 ? $" in {x["region"]}" : "")}. This costs money every month until you remove it");
+        return Do(x, "node.provision", args, $"order a {x["type"]}{(x["region"].Length > 0 ? $" in {x["region"]}" : "")}", null, "It costs money every month until you remove it.");
     }
 
     private async Task<Answer?> Template(Ctx x)
@@ -372,7 +378,7 @@ public sealed class Assistant
         var top = l[0];
         return new Answer($"{Sentence(top.Title)} {top.Detail}{(l.Count > 1 ? $" There {(l.Count == 2 ? "is one more suggestion" : $"are {l.Count - 1} more suggestions")}." : "")}{(top.Action is null ? "" : " Shall I take care of the first one?")}")
         {
-            Go = "costs", Proposal = top.Action is null ? null : new Proposal(top.Action, (JsonObject)top.Args!.DeepClone(), Briefing.Lower(top.Title)), Detail = string.Join("\n", l.Select(a => a.Title)),
+            Go = "costs", Proposal = top.Action is null ? null : new Proposal(top.Action, (JsonObject)top.Args!.DeepClone(), top.Title), Detail = string.Join("\n", l.Select(a => a.Title)),
         };
     }
 

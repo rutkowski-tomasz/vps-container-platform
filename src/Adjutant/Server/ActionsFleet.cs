@@ -24,7 +24,7 @@ public sealed partial class Actions
             string? id = null;
             if (a.MonthlyCost is { } cost && name.Length > 0) id = _c.Store.Nodes.Put(new FleetNode { Id = Ids.New("node"), Name = name, Status = NodeStatus.Provisioning, MonthlyCost = cost, CreatedAt = DateTimeOffset.UtcNow }).Id;
             var (_, command) = _c.Fleet.Invite(name, id);
-            return new Reply($"Run this as root on the new server:\n{command}", new JsonObject { ["command"] = command });
+            return new Reply($"Run this as root on the new server:\n{command}", new JsonObject { ["command"] = command }, $"Created an invitation for {(name.Length > 0 ? name : "a new server")}.");
         }, fleet: true);
 
         Add("node.offers", Risk.Read, "Server types you can order, cheapest first", A.OffersArgs, async (c, a) =>
@@ -37,7 +37,7 @@ public sealed partial class Actions
         Add("node.provision", Risk.Destructive, "Order a new server from the provider. Costs money; respects the monthly budget", A.ProvisionArgs, async (c, a) =>
         {
             var n = await _c.Fleet.Provision(a.Provider, a.Type, a.Region, a.Name, c.Ct);
-            return new Reply($"Ordered {n.Name} ({a.Type}, {a.Region}) for {Text.Money(n.MonthlyCost, "EUR")} a month. It joins by itself in about two minutes.", _c.NodeView(n));
+            return new Reply($"Ordered {n.Name} ({a.Type}, {a.Region}) for {Text.Money(n.MonthlyCost, "EUR")} a month. It joins by itself in about two minutes.", _c.NodeView(n), ""); // Fleet recorded it
         }, fleet: true);
 
         Add("node.update", Risk.Write, "Rename a node, set its cost, or keep new services away from it", A.NodeUpdateArgs, (c, a) =>
@@ -90,7 +90,7 @@ public sealed partial class Actions
             var env = e.Env.Select(x => x.Split('=', 2)).Select(kv => new EnvVar { Key = kv[0], Secret = kv[1] == "{password}", Value = kv[1] switch { "{user}" => user, "{password}" => _c.Vault.Seal(password), "{name}" => db, var v => v } }).ToList();
             var s = NewService(project, name, ServiceKind.Database, new Source { Type = SourceType.Image, Image = image }) with { Engine = e.Id, Port = e.Port, Env = env, MemoryMb = a.MemoryMb ?? e.MemoryMb, Volumes = [new Volume("data", e.DataPath)], Backup = new BackupPolicy { Enabled = a.Backup }, Health = new HealthCheck { GraceSeconds = 180 }, Node = a.Node is null ? null : _c.FindNode(a.Node).Id };
             Save(s, project);
-            var r = await Finish(c, _c.Deployer.Start(s, c.Actor, "Created"), a.Wait);
+            var r = await Finish(c, _c.Deployer.Start(s, c.Actor, "Created"), a.Wait, $"Created the {e.Title} database {project}/{name}.");
             return r with { Text = r.Text + $"\nOther services in {project} can use ${{{{{name}.URL}}}} in their environment. Backups {(a.Backup ? "run daily" : "are off")}." };
         });
 
@@ -98,7 +98,7 @@ public sealed partial class Actions
         {
             var s = c.Service(a.Service);
             var e = Engine.All.GetValueOrDefault(s.Engine ?? "") ?? throw new Refusal($"{s.Name} is not a managed database.");
-            return $"Inside the project:  {_c.Planner.ConnectionUrl(s, e, s.Name, e.Port)}\nFrom other services: use ${{{{{s.Name}.URL}}}}{(s.Ports.Count > 0 ? $"\nFrom outside:        {_c.Planner.ConnectionUrl(s, e, _c.Store.Nodes.Find(s.Placement.FirstOrDefault() ?? "")?.Ip ?? "server", s.Ports[0].Host)}" : "\nIt is not reachable from the internet. To publish it: service.update with publishPorts.")}";
+            return new Reply($"Inside the project:  {_c.Planner.ConnectionUrl(s, e, s.Name, e.Port)}\nFrom other services: use ${{{{{s.Name}.URL}}}}{(s.Ports.Count > 0 ? $"\nFrom outside:        {_c.Planner.ConnectionUrl(s, e, _c.Store.Nodes.Find(s.Placement.FirstOrDefault() ?? "")?.Ip ?? "server", s.Ports[0].Host)}" : "\nIt is not reachable from the internet. To publish it: service.update with publishPorts.")}", null, $"Revealed the connection string of {s.Project}/{s.Name}.");
         });
 
         Add("template.search", Risk.Read, "Search the one-click catalogue of 340 self-hosted apps", A.TemplateSearchArgs, (c, a) =>
@@ -120,12 +120,12 @@ public sealed partial class Actions
 
         // ── Backups ─────────────────────────────────────────────────────────
 
-        Add("backup.run", Risk.Write, "Back up a database or a service's volumes now", A.ServiceArgs, async (c, a) => { var s = c.Service(a.Service); var r = await _c.Backup(s, c.Ct); return r.Ok ? new Reply($"Backed up {s.Project}/{s.Name}: {Text.Bytes(r.Bytes)} in {r.Seconds:0.#}s, stored in {(r.Location!.StartsWith("s3:", StringComparison.Ordinal) ? "object storage" : "the control plane's disk")}.", J.Node(r, J.Wire.BackupRun)) : throw new Refusal("The backup failed: " + r.Error, 500); });
+        Add("backup.run", Risk.Write, "Back up a database or a service's volumes now", A.ServiceArgs, async (c, a) => { var s = c.Service(a.Service); var r = await _c.Backup(s, c.Ct); return r.Ok ? new Reply($"Backed up {s.Project}/{s.Name}: {Text.Bytes(r.Bytes)} in {r.Seconds:0.#}s, stored in {(r.Location!.StartsWith("s3:", StringComparison.Ordinal) ? "object storage" : "the control plane's disk")}.", J.Node(r, J.Wire.BackupRun), $"Backed up {s.Project}/{s.Name}, {Text.Bytes(r.Bytes)}.") : throw new Refusal("The backup failed: " + r.Error, 500); });
         Add("backup.list", Risk.Read, "Backups of a service", A.ServiceArgs, (c, a) => { var s = c.Service(a.Service); var l = _c.Store.Backups.All.Where(b => b.ServiceId == s.Id).OrderByDescending(b => b.At).ToList(); return new Reply(Text.Table(["id", "when", "size", "result"], l.Select(b => new[] { b.Id, Text.Ago(b.At), Text.Bytes(b.Bytes), b.Ok ? "ok" : Text.Clip(b.Error, 80) })), J.Array(l, J.Wire.BackupRun)); });
         Add("backup.restore", Risk.Destructive, "Overwrite a service's data with a backup. Takes a safety backup first", A.RestoreArgs, async (c, a) => { var s = c.Service(a.Service); return await _c.Restore(s, a.Backup, c.Ct); });
         Add("backup.policy", Risk.Write, "Change when backups run and how many are kept", A.BackupPolicyArgs, (c, a) => { var s = c.Service(a.Service); if (a.Schedule is not null) Cron.Parse(a.Schedule); if (s.Volumes.Count == 0 && s.Engine is null) throw new Refusal($"{s.Name} keeps no data."); var p = (s.Backup ?? new BackupPolicy()) with { Enabled = a.Enabled }; if (a.Schedule is not null) p = p with { Schedule = a.Schedule }; if (a.Keep is { } k) p = p with { Keep = Math.Clamp(k, 1, 365) }; _c.Store.Services.Edit(s.Id, x => x with { Backup = p }); return $"{s.Project}/{s.Name}: backups {(p.Enabled ? $"on schedule {p.Schedule}, keeping {p.Keep}" : "off")}."; });
 
-        Add("backup.platform", Risk.Write, "Copy the control plane's own state to object storage now. It also happens every night", A.NoArgs, async (c, _) => { await _c.SaveState(c.Ct); return "Copied. With the recovery key (sudo adj recovery-key), `adj recover` rebuilds this control plane on any server."; }, fleet: true);
+        Add("backup.platform", Risk.Write, "Copy the control plane's own state to object storage now. It also happens every night", A.NoArgs, async (c, _) => { await _c.SaveState(c.Ct); return new Reply("Copied. With the recovery key (sudo adj recovery-key), `adj recover` rebuilds this control plane on any server.", null, "Copied the control plane's own state to object storage."); }, fleet: true);
 
         // ── Settings and access ─────────────────────────────────────────────
 
@@ -142,7 +142,7 @@ public sealed partial class Actions
                 Autoscale = s.Autoscale with { Enabled = a.Autoscale ?? s.Autoscale.Enabled, MinNodes = a.AutoscaleMin ?? s.Autoscale.MinNodes, MaxNodes = a.AutoscaleMax ?? s.Autoscale.MaxNodes, ServerType = a.AutoscaleType ?? s.Autoscale.ServerType, Region = a.AutoscaleRegion ?? s.Autoscale.Region },
             });
             _c.DomainsChanged();
-            return "Saved.";
+            return new Reply("Saved.", null, "Changed the settings.");
         }, fleet: true);
         Add("secret.set", Risk.Destructive, "Store a credential, encrypted. It can be used but never read back", A.SecretArgs, (c, a) =>
         {
@@ -154,7 +154,7 @@ public sealed partial class Actions
             if (a.Value.Length == 0) { secrets.Remove(name); hosts.Remove(name); }
             else { secrets[name] = _c.Vault.Seal(a.Value.Trim()); if (a.Host is not null) hosts[name] = CleanHost(a.Host); }
             _c.Store.Save(s with { Secrets = secrets, SecretHosts = hosts });
-            return a.Value.Length == 0 ? $"Removed {name}." : $"Stored {name}.{(hosts.TryGetValue(name, out var h) ? $" It is only ever sent to {h}." : "")}";
+            return a.Value.Length == 0 ? $"Removed the credential {name}." : new Reply($"Stored {name}.{(hosts.TryGetValue(name, out var h) ? $" It is only ever sent to {h}." : "")}", null, $"Stored the credential {name}.");
         }, fleet: true);
         Add("storage.set", Risk.Destructive, "Send backups to S3-compatible object storage", A.StorageArgs, async (c, a) =>
         {
@@ -169,7 +169,7 @@ public sealed partial class Actions
             await new S3(target, a.SecretKey).List(target.Prefix + "/", c.Ct); // prove it works before saving
             var s = _c.Store.Settings;
             _c.Store.Save(s with { BackupTarget = target, Secrets = new Dictionary<string, string>(s.Secrets) { ["s3"] = _c.Vault.Seal(a.SecretKey) } });
-            return $"Backups now go to {a.Bucket} at {a.Endpoint}. Adjutant's own state goes there every night too; to be able to use it after losing this server, run `sudo adj recovery-key` now and keep what it prints somewhere else.";
+            return new Reply($"Backups now go to {a.Bucket} at {a.Endpoint}. Adjutant's own state goes there every night too; to be able to use it after losing this server, run `sudo adj recovery-key` now and keep what it prints somewhere else.", null, $"Backups now go to {a.Bucket}.");
         }, fleet: true);
         Add("registry.set", Risk.Destructive, "Store a container registry login", A.RegistryArgs, (c, a) => { var s = _c.Store.Settings; var l = s.Registries.Where(r => r.Host != a.Host).ToList(); if (a.Password.Length > 0) l.Add(new RegistryLogin { Host = a.Host, Username = a.Username, Password = _c.Vault.Seal(a.Password) }); _c.Store.Save(s with { Registries = l }); _c.Planner.Push(); return a.Password.Length > 0 ? $"Stored the login for {a.Host}." : $"Removed the login for {a.Host}."; }, fleet: true);
         Add("channel.add", Risk.Destructive, "Send alerts to Discord, Slack, Telegram, ntfy or a webhook. Sends a test message", A.ChannelArgs, async (c, a) =>
@@ -181,16 +181,16 @@ public sealed partial class Actions
             _c.Store.Save(s with { Channels = [.. s.Channels, ch] });
             return $"Alerts from {Text.Enum(a.MinSeverity)} up go to {a.Type}. A test message is on its way.";
         }, fleet: true);
-        Add("channel.remove", Risk.Destructive, "Stop sending alerts to a channel", A.IdArgs, (c, a) => { var s = _c.Store.Settings; _c.Store.Save(s with { Channels = [.. s.Channels.Where(x => x.Id != a.Id)] }); return "Removed."; }, fleet: true);
+        Add("channel.remove", Risk.Destructive, "Stop sending alerts to a channel", A.IdArgs, (c, a) => { var s = _c.Store.Settings; _c.Store.Save(s with { Channels = [.. s.Channels.Where(x => x.Id != a.Id)] }); return "Removed an alert channel."; }, fleet: true);
 
         Add("token.create", Risk.Destructive, "Create an access token for an agent, a CLI or CI. Shown once", A.TokenArgs, (c, a) =>
         {
             var secret = "adj_" + Secrets.Token(24);
             var t = _c.Store.Tokens.Put(new ApiToken { Id = Ids.New("tok"), Name = Text.Clip(a.Name.Trim(), 60), Hash = Secrets.Sha256(secret), Scope = a.Scope, AskAbove = a.AskAbove, Project = a.Project is null ? null : Ids.Slug(a.Project), CreatedAt = DateTimeOffset.UtcNow, ExpiresAt = a.Days > 0 ? DateTimeOffset.UtcNow.AddDays(a.Days) : null });
-            return new Reply($"Token for {t.Name}: {secret}\nIt can run {Text.Enum(t.Scope)} actions{(t.AskAbove ? "; anything riskier asks you first" : "")}. This is the only time it is shown.", new JsonObject { ["token"] = secret, ["id"] = t.Id });
+            return new Reply($"Token for {t.Name}: {secret}\nIt can run {Text.Enum(t.Scope)} actions{(t.AskAbove ? "; anything riskier asks you first" : "")}. This is the only time it is shown.", new JsonObject { ["token"] = secret, ["id"] = t.Id }, $"Created a token for {t.Name}, for {Text.Enum(t.Scope)} actions{(t.Project is null ? "" : $" in {t.Project}")}.");
         }, fleet: true);
         Add("token.list", Risk.Read, "Access tokens and when they were last used", A.NoArgs, (c, _) => { var l = _c.Store.Tokens.All.OrderByDescending(t => t.LastUsed ?? t.CreatedAt).ToList(); return new Reply(Text.Table(["id", "name", "scope", "project", "last used"], l.Select(t => new[] { t.Id, t.Name, Text.Enum(t.Scope) + (t.AskAbove ? ", asks above" : ""), t.Project ?? "all", t.LastUsed is { } u ? Text.Ago(u) : "never" })), J.Array(l.Select(t => t with { Hash = "" }), J.Wire.ApiToken)); }, fleet: true);
-        Add("token.revoke", Risk.Destructive, "Revoke an access token immediately", A.IdArgs, (c, a) => _c.Store.Tokens.Remove(a.Id) ? "Revoked." : throw new Refusal("No such token.", 404), fleet: true);
+        Add("token.revoke", Risk.Destructive, "Revoke an access token immediately", A.IdArgs, (c, a) => _c.Store.Tokens.Remove(a.Id) ? "Revoked a token." : throw new Refusal("No such token.", 404), fleet: true);
     }
 
     private async Task<Reply> Stack(Call c, string rawName, string rawProject, string yaml, int? port, Dictionary<string, string?>? env, string? domain, string? template, bool wait)
@@ -214,7 +214,7 @@ public sealed partial class Actions
         s = s with { Source = new Source { Type = SourceType.Compose, Compose = yaml, Template = template }, Env = env is null ? values : MergeEnv(values, env), Domains = domains };
         var missing = r.Required.Where(k => s.Env.FirstOrDefault(e => e.Key == k) is null or { Value: "" }).ToList();
         if (existing is null) Save(s, project); else { _c.Store.Services.Edit(s.Id, _ => s); _c.DomainsChanged(); }
-        var reply = await Finish(c, _c.Deployer.Start(s, c.Actor, existing is null ? template is null ? "Created" : $"Installed {template}" : "Stack changed"), wait);
+        var reply = await Finish(c, _c.Deployer.Start(s, c.Actor, existing is null ? template is null ? "Created" : $"Installed {template}" : "Stack changed"), wait, existing is not null ? $"Changed the stack {project}/{name}." : template is null ? $"Created the stack {project}/{name}." : $"Installed {project}/{name} from the catalogue.");
         return missing.Count == 0 ? reply : reply with { Text = reply.Text + $"\nThese variables are empty and may be needed: {string.Join(", ", missing)}." };
     }
 }
