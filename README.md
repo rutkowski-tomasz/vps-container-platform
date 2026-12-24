@@ -11,7 +11,7 @@ sparks are requests. Click an arc to open it, or drag it to another ring to move
 ## Start
 
 You need a Linux server with systemd (x64 or arm64) and 1 GB of memory. There is no published release yet, so
-[build adj](#work-on-it) first and copy it over:
+[build adj](#work-on-it) or take `adj-linux-x64` or `adj-linux-arm64` from the latest green run under *Actions*, and copy it over:
 
 ```sh
 scp artifacts/adj scripts/install.sh root@your-server:
@@ -75,7 +75,7 @@ Control plane, agent and proxy together, at rest with ten running services:
 
 | Memory | Processor | Start to first answer | Size |
 |---|---|---|---|
-| 43 MB, 17 MB of it private | 0.025 % of one core | about half a second | one file of 24 MB |
+| 43 MB, 17 MB of it private | 0.03 % of one core | about half a second | one file of 24 MB |
 
 The proxy with one processor core, 64 connections and answers of 1 KB over plain HTTP:
 
