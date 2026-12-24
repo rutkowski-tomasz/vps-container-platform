@@ -87,6 +87,11 @@ what a person can, within its limits.
 - **Risk** is `read`, `write` or `destructive`. A token has a ceiling, and may be tied to one project.
 - **Above the ceiling** a call is not refused but becomes a question. A person sees the exact arguments (secrets masked) and
   allows or refuses. Agents cannot decide approvals, not even with a full token.
+- **A compose file can ask for the whole server**: privileged mode, the Docker socket, host folders, another project's
+  volumes. `Server/Reach.cs` names every such wish, and only a person, or a token trusted with the entire fleet, can grant
+  it. 300 of the 340 catalogue apps ask for nothing of the kind.
+- **Wrong arguments are refused.** An unknown name is an error and never ignored, so an agent cannot report a change that
+  did not happen.
 - **Everything is recorded** with who did it. Credentials never enter that record.
 - **MCP** offers the dozen tools an agent needs every day plus two that find and run everything else, so connecting
   costs about 3,000 tokens instead of one schema for each of the 60 actions.

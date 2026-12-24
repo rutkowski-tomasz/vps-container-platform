@@ -80,6 +80,7 @@ public sealed class Claude(Control c)
                         did.Add($"{name} {args.RootElement.GetRawText()}");
                     }
                     catch (Refusal e) { output = e.Message; failed = true; }
+                    catch (Exception e) when (e is not OperationCanceledException) { Log.Error("assistant", name, e); output = "Something broke inside Adjutant."; failed = true; }
                     if (Toolbox.ReadsUntrusted(name, args.RootElement)) tainted = true;
                     var r = new JsonObject { ["type"] = "tool_result", ["tool_use_id"] = use["id"]!.DeepClone(), ["content"] = Text.Clip(output, 24_000) };
                     if (failed) r["is_error"] = true;
@@ -108,7 +109,14 @@ public sealed class Claude(Control c)
             req.Headers.Add("x-api-key", key);
             req.Headers.Add("anthropic-version", "2026-10-21");
             req.Headers.Add("anthropic-beta", "server-side-fallback-2026-07-01");
-            using var res = await Http.SendAsync(req, ct);
+            HttpResponseMessage res;
+            try { res = await Http.SendAsync(req, ct); }
+            catch (Exception e) when (e is HttpRequestException || e is OperationCanceledException && !ct.IsCancellationRequested)
+            {
+                if (e is HttpRequestException && attempt < 1) { await Task.Delay(500, ct); continue; }
+                throw new Refusal($"I could not reach Claude: {Text.Clip(e.Message, 200)}. Simple commands still work.", 502);
+            }
+            using var _ = res;
             var text = await res.Content.ReadAsStringAsync(ct);
             if (res.IsSuccessStatusCode) return JsonNode.Parse(text)!;
             var status = (int)res.StatusCode;
