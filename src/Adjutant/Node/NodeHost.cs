@@ -293,6 +293,7 @@ public sealed class NodeHost : IAsyncDisposable
 
     private async Task<TaskDone> Restart(RunTask t, CancellationToken ct)
     {
+        if (await Reconciler.Cycle(t.ServiceId!, ct)) return new TaskDone(t.TaskId, true, "Restarted without interruption.", 0);
         foreach (var c in await Docker.List($"adj.svc={t.ServiceId}", ct))
         {
             // One replica at a time, so a restart of a replicated service is not an outage.

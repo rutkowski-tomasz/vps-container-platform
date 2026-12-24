@@ -69,6 +69,7 @@ public sealed class Mcp(Func<Toolbox> tools)
                         // Wait a little for a human: most approvals happen while the agent is still on the line.
                         var r = await tools().Run(name, args.RootElement, actor, token, ct, TimeSpan.FromSeconds(45));
                         result = new JsonObject { ["content"] = new JsonArray(new JsonObject { ["type"] = "text", ["text"] = Text.Clip(r.Text, 60_000) }) };
+                        if (r.Failed) result["isError"] = true;
                     }
                     catch (Refusal e) { result = new JsonObject { ["content"] = new JsonArray(new JsonObject { ["type"] = "text", ["text"] = e.Message }), ["isError"] = true }; }
                     return new(200, Ok(result));

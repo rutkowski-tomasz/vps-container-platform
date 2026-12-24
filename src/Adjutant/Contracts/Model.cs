@@ -1,3 +1,6 @@
+// Properties with a default use `set`: the JSON source generator assigns every `init` property on construction,
+// which would replace a default with null whenever the field is missing. Treat all of these as immutable anyway.
+
 namespace Adjutant;
 
 // The control plane's entities. All immutable: mutate with `with`, persist through Store.
@@ -55,7 +58,7 @@ public sealed record HealthCheck
 {
     public string? Path { get; init; }
     /// <summary>How long a new release may take to answer before it is judged failed.</summary>
-    public int GraceSeconds { get; init; } = 90;
+    public int GraceSeconds { get; set; } = 90;
 }
 
 public sealed record Volume(string Name, string MountPath);
@@ -72,7 +75,7 @@ public sealed record EnvVar
 public sealed record Domain
 {
     public required string Host { get; init; }
-    public string PathPrefix { get; init; } = "/";
+    public string PathPrefix { get; set; } = "/";
     public int? Port { get; init; }
     public string? ComposeService { get; init; }
     public string? RedirectTo { get; init; }
@@ -93,15 +96,15 @@ public sealed record CronJob
 
 public sealed record BackupPolicy
 {
-    public string Schedule { get; init; } = "15 3 * * *";
-    public int Keep { get; init; } = 7;
-    public bool Enabled { get; init; } = true;
+    public string Schedule { get; set; } = "15 3 * * *";
+    public int Keep { get; set; } = 7;
+    public bool Enabled { get; set; } = true;
 }
 
 public sealed record PreviewPolicy
 {
     public bool Enabled { get; init; }
-    public int TtlHours { get; init; } = 72;
+    public int TtlHours { get; set; } = 72;
 }
 
 public sealed record Service
@@ -111,32 +114,32 @@ public sealed record Service
     public required string Name { get; init; }
     public ServiceKind Kind { get; init; }
     public required Source Source { get; init; }
-    public BuildSpec Build { get; init; } = new();
+    public BuildSpec Build { get; set; } = new();
     /// <summary>Database engine id (postgres, mysql, ...) when Kind is Database.</summary>
     public string? Engine { get; init; }
 
     public int? Port { get; init; }
     public string? Command { get; init; }
-    public int Replicas { get; init; } = 1;
-    public int MemoryMb { get; init; } = 512;
-    public double Cpu { get; init; } = 1;
-    public IReadOnlyList<EnvVar> Env { get; init; } = [];
-    public IReadOnlyList<Volume> Volumes { get; init; } = [];
-    public IReadOnlyList<PublishedPort> Ports { get; init; } = [];
-    public HealthCheck Health { get; init; } = new();
-    public IReadOnlyList<Domain> Domains { get; init; } = [];
-    public IReadOnlyList<CronJob> Jobs { get; init; } = [];
+    public int Replicas { get; set; } = 1;
+    public int MemoryMb { get; set; } = 512;
+    public double Cpu { get; set; } = 1;
+    public IReadOnlyList<EnvVar> Env { get; set; } = [];
+    public IReadOnlyList<Volume> Volumes { get; set; } = [];
+    public IReadOnlyList<PublishedPort> Ports { get; set; } = [];
+    public HealthCheck Health { get; set; } = new();
+    public IReadOnlyList<Domain> Domains { get; set; } = [];
+    public IReadOnlyList<CronJob> Jobs { get; set; } = [];
     public BackupPolicy? Backup { get; init; }
-    public PreviewPolicy Previews { get; init; } = new();
+    public PreviewPolicy Previews { get; set; } = new();
 
     /// <summary>Stop the containers after this many idle seconds; the edge wakes them on the next request. 0 = always on.</summary>
     public int SleepAfterSeconds { get; init; }
-    public bool AutoDeploy { get; init; } = true;
+    public bool AutoDeploy { get; set; } = true;
     public bool Stopped { get; init; }
     /// <summary>Pin to one node. Services with volumes are pinned automatically once placed.</summary>
     public string? Node { get; init; }
     /// <summary>Nodes currently holding replicas, chosen by the scheduler.</summary>
-    public IReadOnlyList<string> Placement { get; init; } = [];
+    public IReadOnlyList<string> Placement { get; set; } = [];
 
     public string? ActiveDeployment { get; init; }
     public string? PreviewOf { get; init; }
@@ -144,7 +147,7 @@ public sealed record Service
     public DateTimeOffset? ExpiresAt { get; init; }
     /// <summary>Mesh-wide TCP port other nodes use to reach this service.</summary>
     public int LinkPort { get; init; }
-    public string WebhookSecret { get; init; } = "";
+    public string WebhookSecret { get; set; } = "";
     public DateTimeOffset CreatedAt { get; init; }
 }
 
@@ -155,7 +158,7 @@ public sealed record Deployment
     public int Number { get; init; }
     public DeployStatus Status { get; init; }
     public required Actor By { get; init; }
-    public string Reason { get; init; } = "";
+    public string Reason { get; set; } = "";
     public string? Commit { get; init; }
     public string? CommitMessage { get; init; }
     /// <summary>Overrides the service's branch (previews, redeploy of a tag).</summary>
@@ -176,18 +179,18 @@ public sealed record Deployment
 
 public sealed record NodeFacts
 {
-    public string Hostname { get; init; } = "";
-    public string Os { get; init; } = "";
-    public string Arch { get; init; } = "";
-    public string Kernel { get; init; } = "";
-    public string Docker { get; init; } = "";
-    public string Version { get; init; } = "";
+    public string Hostname { get; set; } = "";
+    public string Os { get; set; } = "";
+    public string Arch { get; set; } = "";
+    public string Kernel { get; set; } = "";
+    public string Docker { get; set; } = "";
+    public string Version { get; set; } = "";
     public int Cpus { get; init; }
     public long MemoryMb { get; init; }
     public long DiskGb { get; init; }
-    public string PublicIp { get; init; } = "";
+    public string PublicIp { get; set; } = "";
     /// <summary>SHA-256 of the node's link certificate; peers pin it.</summary>
-    public string LinkFingerprint { get; init; } = "";
+    public string LinkFingerprint { get; set; } = "";
     public int LinkPort { get; init; }
     public int HttpPort { get; init; }
     public int HttpsPort { get; init; }
@@ -198,17 +201,17 @@ public sealed record FleetNode
     public required string Id { get; init; }
     public required string Name { get; init; }
     public NodeStatus Status { get; init; }
-    public string Provider { get; init; } = "manual";
+    public string Provider { get; set; } = "manual";
     public string? ProviderId { get; init; }
     public string? ServerType { get; init; }
     public string? Region { get; init; }
-    public string Ip { get; init; } = "";
+    public string Ip { get; set; } = "";
     public decimal MonthlyCost { get; init; }
     public bool Cordoned { get; init; }
     public bool Local { get; init; }
-    public IReadOnlyList<string> Labels { get; init; } = [];
-    public string SecretHash { get; init; } = "";
-    public NodeFacts Facts { get; init; } = new();
+    public IReadOnlyList<string> Labels { get; set; } = [];
+    public string SecretHash { get; set; } = "";
+    public NodeFacts Facts { get; set; } = new();
     public DateTimeOffset CreatedAt { get; init; }
     public DateTimeOffset? LastSeen { get; init; }
 }
@@ -220,7 +223,7 @@ public sealed record Incident
     public Severity Severity { get; init; }
     public required string Subject { get; init; }
     public required string Title { get; init; }
-    public string Detail { get; init; } = "";
+    public string Detail { get; set; } = "";
     public string? Evidence { get; init; }
     public DateTimeOffset OpenedAt { get; init; }
     public DateTimeOffset? ResolvedAt { get; init; }
@@ -269,7 +272,7 @@ public sealed record User
     public required string Id { get; init; }
     public required string Name { get; init; }
     public required string PasswordHash { get; init; }
-    public string Role { get; init; } = "owner";
+    public string Role { get; set; } = "owner";
     public string? TotpSecret { get; init; }
     public DateTimeOffset CreatedAt { get; init; }
 }
@@ -282,7 +285,7 @@ public sealed record ApiToken
     /// <summary>Highest risk the token may run on its own.</summary>
     public Risk Scope { get; init; }
     /// <summary>Above-scope calls wait for a human instead of failing.</summary>
-    public bool AskAbove { get; init; } = true;
+    public bool AskAbove { get; set; } = true;
     /// <summary>Limits the token to one project.</summary>
     public string? Project { get; init; }
     public DateTimeOffset CreatedAt { get; init; }
@@ -292,53 +295,53 @@ public sealed record ApiToken
 
 public sealed record Settings
 {
-    public string Id { get; init; } = "settings";
+    public string Id { get; set; } = "settings";
     /// <summary>Generated service hostnames hang off this. Empty = {ip}.sslip.io.</summary>
-    public string BaseDomain { get; init; } = "";
+    public string BaseDomain { get; set; } = "";
     /// <summary>Hostname of the control plane UI itself.</summary>
-    public string PanelHost { get; init; } = "";
-    public string AcmeEmail { get; init; } = "";
-    public string AcmeDirectory { get; init; } = "https://acme-v02.api.letsencrypt.org/directory";
+    public string PanelHost { get; set; } = "";
+    public string AcmeEmail { get; set; } = "";
+    public string AcmeDirectory { get; set; } = "https://acme-v02.api.letsencrypt.org/directory";
     public bool AcmeEnabled { get; init; }
     public decimal MonthlyBudget { get; init; }
-    public string Currency { get; init; } = "EUR";
-    public string OwnerName { get; init; } = "";
-    public AssistantSettings Assistant { get; init; } = new();
-    public AutoscaleSettings Autoscale { get; init; } = new();
+    public string Currency { get; set; } = "EUR";
+    public string OwnerName { get; set; } = "";
+    public AssistantSettings Assistant { get; set; } = new();
+    public AutoscaleSettings Autoscale { get; set; } = new();
     public S3Settings? BackupTarget { get; init; }
-    public IReadOnlyList<NotifyChannel> Channels { get; init; } = [];
+    public IReadOnlyList<NotifyChannel> Channels { get; set; } = [];
     /// <summary>Sealed credentials by name: hetzner, cloudflare, github, anthropic, registry...</summary>
-    public IReadOnlyDictionary<string, string> Secrets { get; init; } = new Dictionary<string, string>();
-    public IReadOnlyList<RegistryLogin> Registries { get; init; } = [];
+    public IReadOnlyDictionary<string, string> Secrets { get; set; } = new Dictionary<string, string>();
+    public IReadOnlyList<RegistryLogin> Registries { get; set; } = [];
     public string? DnsZoneId { get; init; }
 }
 
 public sealed record AssistantSettings
 {
     public bool LlmEnabled { get; init; }
-    public string Model { get; init; } = "claude-opus-5-6";
-    public string Endpoint { get; init; } = "https://api.anthropic.com";
+    public string Model { get; set; } = "claude-opus-5-6";
+    public string Endpoint { get; set; } = "https://api.anthropic.com";
     /// <summary>Hard stop for monthly model spend, in tokens (input + output).</summary>
-    public long MonthlyTokenCap { get; init; } = 2_000_000;
+    public long MonthlyTokenCap { get; set; } = 2_000_000;
 }
 
 public sealed record AutoscaleSettings
 {
     public bool Enabled { get; init; }
-    public int MinNodes { get; init; } = 1;
-    public int MaxNodes { get; init; } = 3;
-    public string Provider { get; init; } = "hetzner";
-    public string ServerType { get; init; } = "cax11";
-    public string Region { get; init; } = "nbg1";
+    public int MinNodes { get; set; } = 1;
+    public int MaxNodes { get; set; } = 3;
+    public string Provider { get; set; } = "hetzner";
+    public string ServerType { get; set; } = "cax11";
+    public string Region { get; set; } = "nbg1";
 }
 
 public sealed record S3Settings
 {
     public required string Endpoint { get; init; }
     public required string Bucket { get; init; }
-    public string Region { get; init; } = "auto";
+    public string Region { get; set; } = "auto";
     public required string AccessKey { get; init; }
-    public string Prefix { get; init; } = "adjutant";
+    public string Prefix { get; set; } = "adjutant";
 }
 
 public sealed record NotifyChannel
@@ -347,7 +350,7 @@ public sealed record NotifyChannel
     public required string Type { get; init; }
     /// <summary>Sealed: webhook URLs and bot tokens are credentials.</summary>
     public required string Target { get; init; }
-    public Severity MinSeverity { get; init; } = Severity.Warning;
+    public Severity MinSeverity { get; set; } = Severity.Warning;
     public bool Deployments { get; init; }
 }
 

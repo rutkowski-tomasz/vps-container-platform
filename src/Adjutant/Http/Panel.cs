@@ -99,10 +99,11 @@ public sealed class Panel(Control c)
         using var doc = JsonDocument.Parse(args.ToJsonString());
         var patience = double.TryParse(ctx.Request.Query["patience"], System.Globalization.CultureInfo.InvariantCulture, out var s) ? TimeSpan.FromSeconds(Math.Clamp(s, 0, 600)) : TimeSpan.Zero;
         var reply = await c.Actions.Invoke(path[5..], doc.RootElement, who.Actor, who.Token, ctx.RequestAborted, patience, ctx.Request.Query["why"]);
-        if (WantsText(ctx)) { ctx.Response.ContentType = "text/plain; charset=utf-8"; await ctx.Response.WriteAsync(reply.Text); return; }
-        var o = new JsonObject { ["text"] = reply.Text };
+        var status = reply.Failed ? 422 : reply.Data is JsonObject d && d["pending"]?.GetValueKind() == JsonValueKind.True ? 202 : 200;
+        if (WantsText(ctx)) { ctx.Response.StatusCode = status; ctx.Response.ContentType = "text/plain; charset=utf-8"; await ctx.Response.WriteAsync(reply.Text); return; }
+        var o = new JsonObject { [reply.Failed ? "error" : "text"] = reply.Text };
         if (reply.Data is not null) o["data"] = reply.Data.Parent is null ? reply.Data : reply.Data.DeepClone();
-        await Json(ctx, o, reply.Data is JsonObject d && d["pending"]?.GetValueKind() == JsonValueKind.True ? 202 : 200);
+        await Json(ctx, o, status);
     }
 
     /// <summary>Forgot the password? Root on the server can always set a new one.</summary>

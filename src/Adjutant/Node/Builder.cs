@@ -42,12 +42,19 @@ public sealed class Builder(Docker docker, string dataDir, Func<string, string, 
                 var plan = Detect.Inspect(root, r.Build);
                 log($"Detected {plan.Name}");
 
+                if (plan is { Dockerfile: null, OutputDir: { } plain } && r.Build.Dockerfile is null && plan.Name == "Static files")
+                {
+                    // Nothing to build, so no need to bother Docker.
+                    var files = Files.Under(root, plain);
+                    foreach (var hidden in Directory.EnumerateFileSystemEntries(files, ".*").Where(f => Path.GetFileName(f) != ".well-known").ToList())
+                        if (Directory.Exists(hidden)) Files.DeleteTree(hidden); else File.Delete(hidden);
+                    return await Bundle(files);
+                }
+
                 var dockerfile = Path.Combine(work, "Dockerfile");
                 if (plan.Dockerfile is not null) File.WriteAllText(dockerfile, plan.Dockerfile);
                 else dockerfile = Files.Under(root, r.Build.Dockerfile ?? "Dockerfile");
                 if (!File.Exists(Path.Combine(root, ".dockerignore"))) File.WriteAllText(Path.Combine(root, ".dockerignore"), "node_modules\n.git\n.next\ndist\nbin\nobj\ntarget\n.env\n.env.*\n");
-                // Files that go straight to the edge must not be hidden by our default ignore list.
-                if (plan.Name == "Static files") File.WriteAllText(Path.Combine(root, ".dockerignore"), ".git\n.env\n.env.*\n.dockerignore\n");
 
                 var isStatic = plan.OutputDir is not null;
                 var tag = $"adj/{r.Project}-{r.ServiceName}:{r.DeploymentId}";
@@ -68,9 +75,14 @@ public sealed class Builder(Docker docker, string dataDir, Func<string, string, 
                 {
                     var from = plan.OutputDir == "/" ? dist : Files.Under(dist, plan.OutputDir!);
                     if (!Directory.Exists(from) || !Directory.EnumerateFileSystemEntries(from).Any()) throw new Refusal("The build finished but produced no files. Check build.outputDir.");
+                    return await Bundle(from);
+                }
+
+                async Task<BuildDone> Bundle(string from)
+                {
                     var bundle = Path.Combine(work, "site.tar.gz");
                     await Archive.Pack(from, bundle, cts.Token);
-                    log($"Site bundle is {Text.Bytes(new FileInfo(bundle).Length)}. It will be served by the edge without a container");
+                    log($"Site bundle is {Text.Bytes(new FileInfo(bundle).Length)}. The edge serves it without a container");
                     var id = $"site-{r.DeploymentId}";
                     await putBlob(id, bundle, cts.Token);
                     return new BuildDone(r.DeploymentId, true, null, id, commit, message, null, plan.Name, null, null);

@@ -9,14 +9,14 @@ namespace Adjutant;
 public sealed record NodeSpec
 {
     public long Revision { get; init; }
-    public string NodeId { get; init; } = "";
-    public IReadOnlyList<Workload> Workloads { get; init; } = [];
-    public IReadOnlyList<Route> Routes { get; init; } = [];
-    public IReadOnlyList<Peer> Peers { get; init; } = [];
-    public IReadOnlyList<TcpGate> Gates { get; init; } = [];
-    public IReadOnlyList<CertBundle> Certs { get; init; } = [];
-    public IReadOnlyDictionary<string, string> AcmeTokens { get; init; } = new Dictionary<string, string>();
-    public IReadOnlyList<RegistryLogin> Registries { get; init; } = [];
+    public string NodeId { get; set; } = "";
+    public IReadOnlyList<Workload> Workloads { get; set; } = [];
+    public IReadOnlyList<Route> Routes { get; set; } = [];
+    public IReadOnlyList<Peer> Peers { get; set; } = [];
+    public IReadOnlyList<TcpGate> Gates { get; set; } = [];
+    public IReadOnlyList<CertBundle> Certs { get; set; } = [];
+    public IReadOnlyDictionary<string, string> AcmeTokens { get; set; } = new Dictionary<string, string>();
+    public IReadOnlyList<RegistryLogin> Registries { get; set; } = [];
 }
 
 public sealed record Workload
@@ -26,20 +26,20 @@ public sealed record Workload
     public required string Project { get; init; }
     public ServiceKind Kind { get; init; }
     public required string DeploymentId { get; init; }
-    public string Image { get; init; } = "";
+    public string Image { get; set; } = "";
     /// <summary>Where to fetch the image when it was built on another node.</summary>
     public string? ImageBlob { get; init; }
     public string? Site { get; init; }
     public string? Compose { get; init; }
     public int? Port { get; init; }
-    public IReadOnlyList<string> Command { get; init; } = [];
-    public int Replicas { get; init; } = 1;
+    public IReadOnlyList<string> Command { get; set; } = [];
+    public int Replicas { get; set; } = 1;
     public int MemoryMb { get; init; }
     public double Cpu { get; init; }
-    public IReadOnlyList<string> Env { get; init; } = [];
-    public IReadOnlyList<Volume> Volumes { get; init; } = [];
-    public IReadOnlyList<PublishedPort> Ports { get; init; } = [];
-    public HealthCheck Health { get; init; } = new();
+    public IReadOnlyList<string> Env { get; set; } = [];
+    public IReadOnlyList<Volume> Volumes { get; set; } = [];
+    public IReadOnlyList<PublishedPort> Ports { get; set; } = [];
+    public HealthCheck Health { get; set; } = new();
     public string? HealthCommand { get; init; }
     public int SleepAfterSeconds { get; init; }
     public bool Stopped { get; init; }
@@ -48,14 +48,14 @@ public sealed record Workload
 public sealed record Route
 {
     public required string Host { get; init; }
-    public string PathPrefix { get; init; } = "/";
+    public string PathPrefix { get; set; } = "/";
     public string? ServiceId { get; init; }
     public int? Port { get; init; }
     public string? ComposeService { get; init; }
     public string? RedirectTo { get; init; }
     public string? BasicAuth { get; init; }
     /// <summary>Nodes holding replicas; the edge prefers itself and forwards to peers otherwise.</summary>
-    public IReadOnlyList<string> Nodes { get; init; } = [];
+    public IReadOnlyList<string> Nodes { get; set; } = [];
     public bool Panel { get; init; }
 }
 
@@ -132,12 +132,12 @@ public sealed record BuildRequest : LinkMessage
     public string? RepoToken { get; init; }
     public string? UploadBlob { get; init; }
     public string? Path { get; init; }
-    public BuildSpec Build { get; init; } = new();
+    public BuildSpec Build { get; set; } = new();
     public ServiceKind Kind { get; init; }
-    public IReadOnlyList<string> Env { get; init; } = [];
+    public IReadOnlyList<string> Env { get; set; } = [];
     /// <summary>Upload the result so other nodes can run it.</summary>
     public bool Export { get; init; }
-    public IReadOnlyList<RegistryLogin> Registries { get; init; } = [];
+    public IReadOnlyList<RegistryLogin> Registries { get; set; } = [];
 }
 public sealed record CancelBuild(string DeploymentId) : LinkMessage;
 public sealed record OpenLogs(string Stream, string ServiceId, int Tail, bool Follow, string? Since = null, string? Grep = null) : LinkMessage;
@@ -154,6 +154,6 @@ public sealed record RunTask : LinkMessage
     public string? Command { get; init; }
     public string? Engine { get; init; }
     public string? Blob { get; init; }
-    public IReadOnlyList<string> Volumes { get; init; } = [];
-    public int TimeoutSeconds { get; init; } = 60;
+    public IReadOnlyList<string> Volumes { get; set; } = [];
+    public int TimeoutSeconds { get; set; } = 60;
 }

@@ -92,6 +92,25 @@ public sealed class ServiceRuntime(string id)
         return best ?? fallback;
     }
 
+    private int _holding;
+
+    /// <summary>Between two containers there can be a moment with none. Holding the request beats showing an error.</summary>
+    public async Task<bool> Hold(TimeSpan atMost, CancellationToken ct)
+    {
+        if (Interlocked.Increment(ref _holding) > 1000) { Interlocked.Decrement(ref _holding); return false; }
+        try
+        {
+            var start = Stopwatch.GetTimestamp();
+            while (Endpoints.Length == 0)
+            {
+                if (State is RunState.Stopped or RunState.Failed || Stopwatch.GetElapsedTime(start) > atMost) return false;
+                await Task.Delay(40, ct);
+            }
+            return true;
+        }
+        finally { Interlocked.Decrement(ref _holding); }
+    }
+
     /// <summary>Many requests can arrive for a sleeping service at once; they all share one wake-up.</summary>
     public Task<bool> Wake(Func<string, Task<bool>> starter)
     {

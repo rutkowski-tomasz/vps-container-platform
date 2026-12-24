@@ -189,8 +189,9 @@ public sealed class Reconciler(Docker docker, Runtimes runtimes, string dataDir,
         var running = current.Where(c => c.State == "running").ToList();
         if (running.Count >= w.Replicas && old.Count == 0)
         {
-            foreach (var extra in current.Skip(w.Replicas)) { await Retire(rt, extra, ct); }
+            var had = rt.Endpoints;
             var live0 = await Publish(w, [.. running.Take(w.Replicas)], ct);
+            foreach (var extra in current.Except(running.Take(w.Replicas))) await Retire(had, extra, ct);
             return live0 == w.Replicas ? Status(w, RunState.Running, live0, serving: w.DeploymentId, restarts: CrashCount(w.ServiceId)) : Status(w, live0 > 0 ? RunState.Degraded : RunState.Starting, live0, serving: w.DeploymentId, restarts: CrashCount(w.ServiceId));
         }
 
@@ -234,8 +235,9 @@ public sealed class Reconciler(Docker docker, Runtimes runtimes, string dataDir,
         _failed.TryRemove(w.ServiceId, out _);
         _retry.TryRemove(w.ServiceId, out _);
         var now = await Refresh(w.ServiceId, c => c.Labels.GetValueOrDefault(HashLabel) == hash, ct);
+        var before = rt.Endpoints;
         var live = await Publish(w, now, ct); // traffic moves here, before anything old is touched
-        foreach (var c in old) await Retire(rt, c, ct);
+        foreach (var c in old) await Retire(before, c, ct);
         foreach (var extra in current.Where(c => now.All(n => n.Id != c.Id))) await docker.Remove(extra.Id, ct);
         Log.Info("node", $"{w.Project}/{w.Name}: {w.DeploymentId} live with {Text.Plural(live, "replica")}");
         return Status(w, live >= w.Replicas ? RunState.Running : RunState.Degraded, live, serving: w.DeploymentId);
@@ -388,14 +390,48 @@ public sealed class Reconciler(Docker docker, Runtimes runtimes, string dataDir,
         return next.Count;
     }
 
-    private async Task Retire(ServiceRuntime rt, DkContainer c, CancellationToken ct)
+    /// <summary>Called once traffic no longer goes here: give what is in flight up to ten seconds, then SIGTERM.</summary>
+    private async Task Retire(Backend[] before, DkContainer c, CancellationToken ct)
     {
-        var ep = rt.Endpoints.FirstOrDefault(e => e.ContainerId == c.Id);
-        if (ep is not null) rt.Endpoints = [.. rt.Endpoints.Where(e => e != ep)];
-        // Unpublished first, so nothing new arrives; give what is in flight a moment, then SIGTERM.
-        for (var i = 0; ep is not null && Volatile.Read(ref ep.InFlight) > 0 && i < 100; i++) await Task.Delay(100, ct);
+        if (before.FirstOrDefault(e => e.ContainerId == c.Id) is { } ep)
+            for (var i = 0; Volatile.Read(ref ep.InFlight) > 0 && i < 100; i++) await Task.Delay(100, ct);
         if (c.State == "running") await docker.Stop(c.Id, 30, ct);
         await docker.Remove(c.Id, ct);
+    }
+
+    /// <summary>
+    /// Restarts by replacement: a fresh container takes over before the old one stops. Returns false when that is not
+    /// possible because the service owns a volume or a host port.
+    /// </summary>
+    public async Task<bool> Cycle(string serviceId, CancellationToken ct)
+    {
+        if (Spec.Workloads.FirstOrDefault(w => w.ServiceId == serviceId) is not { Kind: ServiceKind.App, Volumes.Count: 0, Ports.Count: 0, Stopped: false } w) return false;
+        var gate = _locks.GetOrAdd(serviceId, _ => new(1, 1));
+        await gate.WaitAsync(ct);
+        try
+        {
+            var hash = HashOf(w);
+            var running = await Refresh(serviceId, c => c.State == "running" && c.Labels.GetValueOrDefault(HashLabel) == hash, ct);
+            if (running.Length == 0) return false;
+            foreach (var old in running)
+            {
+                var name = old.Names[0].TrimStart('/');
+                await docker.Rename(old.Id, name + "-old", ct);
+                string? id = null;
+                try { id = await StartContainer(w, hash, name, ct); await WaitHealthy(w, id, ct); }
+                catch (Exception e) when (e is RolloutFailed or DockerException)
+                {
+                    if (id is not null) await docker.Remove(id, ct);
+                    await docker.Rename(old.Id, name, ct);
+                    throw new Refusal($"The fresh container did not become healthy, so the running one stays: {e.Message}");
+                }
+                var before = runtimes.For(serviceId).Endpoints;
+                await Publish(w, await Refresh(serviceId, c => c.Id != old.Id && c.State == "running" && c.Labels.GetValueOrDefault(HashLabel) == hash, ct), ct);
+                await Retire(before, old, ct);
+            }
+            return true;
+        }
+        finally { gate.Release(); }
     }
 
     // ── Static sites: files on disk, no container ───────────────────────────

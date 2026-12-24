@@ -124,14 +124,15 @@ public sealed class EdgeProxy(Runtimes runtimes, Reconciler reconciler, Gate gat
         var woke = false;
         if (rt.Endpoints.Length == 0)
         {
-            if (rt.State == RunState.Asleep) woke = true;
-            if (rt.State != RunState.Asleep || !await rt.Wake(reconciler.Wake)) { await Unavailable(ctx, rt); return woke; }
+            if (rt.State == RunState.Asleep) { woke = true; if (!await rt.Wake(reconciler.Wake)) { await Unavailable(ctx, rt); return true; } }
+            else if (!await rt.Hold(TimeSpan.FromSeconds(10), ctx.RequestAborted)) { await Unavailable(ctx, rt); return false; }
         }
         Backend? last = null;
-        for (var attempt = 0; attempt < 3; attempt++)
+        var firstTry = Stopwatch.GetTimestamp();
+        for (var attempt = 0; Stopwatch.GetElapsedTime(firstTry) < TimeSpan.FromSeconds(8); attempt++)
         {
             var ep = rt.Pick(route.ComposeService, last);
-            if (ep is null) break;
+            if (ep is null) { if (attempt == 0 && rt.Endpoints.Length > 0) break; await Task.Delay(50, ctx.RequestAborted); continue; }
             last = ep;
             Interlocked.Increment(ref ep.InFlight);
             ForwarderError error;
@@ -143,6 +144,8 @@ public sealed class EdgeProxy(Runtimes runtimes, Reconciler reconciler, Gate gat
             if (!never || ctx.Response.HasStarted) return woke;
             Volatile.Write(ref ep.BadUntil, Stopwatch.GetTimestamp() + 5 * Stopwatch.Frequency);
             ctx.Response.Clear();
+            // Every replica was tried: it is probably restarting after a crash, which takes about a second.
+            if (attempt + 1 >= rt.Endpoints.Length) { last = null; await Task.Delay(Math.Min(400, 50 << Math.Min(attempt, 3)), ctx.RequestAborted); }
         }
         await Unavailable(ctx, rt);
         return woke;

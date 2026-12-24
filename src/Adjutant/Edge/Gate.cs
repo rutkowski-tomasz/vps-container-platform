@@ -79,7 +79,7 @@ public sealed class Gate(Runtimes runtimes, Func<string, Task<bool>> wake, X509C
 
     public async Task Listen(int port, CancellationToken ct)
     {
-        var listener = new TcpListener(IPAddress.IPv6Any, port) { Server = { DualMode = true } };
+        var listener = Socket.OSSupportsIPv6 ? new TcpListener(IPAddress.IPv6Any, port) { Server = { DualMode = true } } : new TcpListener(IPAddress.Any, port);
         listener.Start(512);
         try
         {

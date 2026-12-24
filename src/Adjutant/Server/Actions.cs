@@ -10,6 +10,8 @@ namespace Adjutant.Server;
 public sealed record Reply(string Text, JsonNode? Data = null)
 {
     public static implicit operator Reply(string text) => new(text);
+    /// <summary>The action ran but what it set out to do did not work, such as a release that failed its health check.</summary>
+    public bool Failed => Data is JsonObject o && o["ok"]?.GetValueKind() == JsonValueKind.False;
 }
 
 public sealed record Call(Control C, Actor Actor, ApiToken? Token, CancellationToken Ct)
@@ -119,6 +121,8 @@ public sealed partial class Actions
             throw new Refusal($"There is no action '{name}'.{(near.Count > 0 ? $" Did you mean {string.Join(", ", near)}?" : " GET /api lists them all.")}", 404);
         }
         if (token?.Project is not null && def.FleetWide && def.Risk != Risk.Read) throw new Refusal($"{name} affects the whole fleet; this token is limited to project '{token.Project}'.", 403);
+        // Never queued: an agent asking to approve its own request is not a question for anybody.
+        if (def.Name == "approval.decide" && actor.Kind != ActorKind.Human) throw new Refusal("Only a person can decide this.", 403);
         if (token is not null && def.Risk > token.Scope)
         {
             if (!token.AskAbove) throw new Refusal($"This token may only run {Text.Enum(token.Scope)} actions; {name} is {Text.Enum(def.Risk)}.", 403);

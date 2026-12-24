@@ -13,15 +13,15 @@ namespace Adjutant.Node;
 // Only the fields we use, in Docker's own PascalCase.
 public sealed record DkContainer
 {
-    public string Id { get; init; } = "";
-    public string[] Names { get; init; } = [];
-    public string Image { get; init; } = "";
-    public string State { get; init; } = "";
-    public string Status { get; init; } = "";
+    public string Id { get; set; } = "";
+    public string[] Names { get; set; } = [];
+    public string Image { get; set; } = "";
+    public string State { get; set; } = "";
+    public string Status { get; set; } = "";
     public long Created { get; init; }
-    public Dictionary<string, string> Labels { get; init; } = [];
+    public Dictionary<string, string> Labels { get; set; } = [];
     public DkNetSettings? NetworkSettings { get; init; }
-    public DkPort[] Ports { get; init; } = [];
+    public DkPort[] Ports { get; set; } = [];
     public string? Address => NetworkSettings?.Networks?.Values.Select(n => n.IPAddress).FirstOrDefault(ip => !string.IsNullOrEmpty(ip));
 }
 public sealed record DkPort { public int PrivatePort { get; init; } public string? Type { get; init; } }
@@ -29,8 +29,8 @@ public sealed record DkNetSettings { public Dictionary<string, DkEndpoint>? Netw
 public sealed record DkEndpoint { public string? IPAddress { get; init; } public string? Gateway { get; init; } public string[]? Aliases { get; init; } }
 public sealed record DkInspect
 {
-    public string Id { get; init; } = "";
-    public DkState State { get; init; } = new();
+    public string Id { get; set; } = "";
+    public DkState State { get; set; } = new();
     public int RestartCount { get; init; }
     public DkNetSettings? NetworkSettings { get; init; }
     public DkInspectConfig? Config { get; init; }
@@ -38,7 +38,7 @@ public sealed record DkInspect
 public sealed record DkInspectConfig { public Dictionary<string, JsonElement>? ExposedPorts { get; init; } public Dictionary<string, string>? Labels { get; init; } public string? User { get; init; } public string[]? Env { get; init; } }
 public sealed record DkState
 {
-    public string Status { get; init; } = "";
+    public string Status { get; set; } = "";
     public bool Running { get; init; }
     public bool OOMKilled { get; init; }
     public int ExitCode { get; init; }
@@ -47,12 +47,12 @@ public sealed record DkState
     public DateTimeOffset? StartedAt { get; init; }
     public DkHealth? Health { get; init; }
 }
-public sealed record DkHealth { public string Status { get; init; } = ""; }
-public sealed record DkCreated { public string Id { get; init; } = ""; }
-public sealed record DkMessage { [JsonPropertyName("message")] public string Message { get; init; } = ""; }
+public sealed record DkHealth { public string Status { get; set; } = ""; }
+public sealed record DkCreated { public string Id { get; set; } = ""; }
+public sealed record DkMessage { [JsonPropertyName("message")] public string Message { get; set; } = ""; }
 public sealed record DkExecInspect { public int? ExitCode { get; init; } public bool Running { get; init; } }
-public sealed record DkInfo { public string Name { get; init; } = ""; public string ServerVersion { get; init; } = ""; public string OperatingSystem { get; init; } = ""; public string Architecture { get; init; } = ""; public string KernelVersion { get; init; } = ""; public int NCPU { get; init; } public long MemTotal { get; init; } public string CgroupVersion { get; init; } = ""; public string CgroupDriver { get; init; } = ""; public string DockerRootDir { get; init; } = ""; }
-public sealed record DkNetwork { public string Name { get; init; } = ""; public string Id { get; init; } = ""; public DkIpam? IPAM { get; init; } public Dictionary<string, string>? Labels { get; init; } }
+public sealed record DkInfo { public string Name { get; set; } = ""; public string ServerVersion { get; init; } = ""; public string OperatingSystem { get; init; } = ""; public string Architecture { get; init; } = ""; public string KernelVersion { get; init; } = ""; public int NCPU { get; init; } public long MemTotal { get; init; } public string CgroupVersion { get; init; } = ""; public string CgroupDriver { get; init; } = ""; public string DockerRootDir { get; init; } = ""; }
+public sealed record DkNetwork { public string Name { get; set; } = ""; public string Id { get; init; } = ""; public DkIpam? IPAM { get; init; } public Dictionary<string, string>? Labels { get; init; } }
 public sealed record DkIpam { public DkIpamConfig[]? Config { get; init; } }
 public sealed record DkIpamConfig { public string? Subnet { get; init; } public string? Gateway { get; init; } }
 public sealed record DkEvent { public string? Type { get; init; } public string? Action { get; init; } public DkActor? Actor { get; init; } [JsonPropertyName("time")] public long Time { get; init; } }
@@ -92,11 +92,11 @@ public sealed record DkHostConfig
     public bool AutoRemove { get; init; }
     public long ShmSize { get; init; }
 }
-public sealed record DkBinding { public string HostIp { get; init; } = ""; public string HostPort { get; init; } = ""; }
-public sealed record DkRestart { public string Name { get; init; } = "unless-stopped"; public int MaximumRetryCount { get; init; } }
-public sealed record DkLogConfig { public string Type { get; init; } = "local"; public Dictionary<string, string>? Config { get; init; } }
+public sealed record DkBinding { public string HostIp { get; set; } = ""; public string HostPort { get; init; } = ""; }
+public sealed record DkRestart { public string Name { get; set; } = "unless-stopped"; public int MaximumRetryCount { get; init; } }
+public sealed record DkLogConfig { public string Type { get; set; } = "local"; public Dictionary<string, string>? Config { get; init; } }
 public sealed record DkNetCreate { public required string Name { get; init; } public Dictionary<string, string>? Labels { get; init; } }
-public sealed record DkExecCreate { public bool AttachStdin { get; init; } public bool AttachStdout { get; init; } = true; public bool AttachStderr { get; init; } = true; public bool Tty { get; init; } public string[] Cmd { get; init; } = []; public string[]? Env { get; init; } }
+public sealed record DkExecCreate { public bool AttachStdin { get; init; } public bool AttachStdout { get; set; } = true; public bool AttachStderr { get; init; } = true; public bool Tty { get; init; } public string[] Cmd { get; init; } = []; public string[]? Env { get; init; } }
 public sealed record DkExecStart { public bool Detach { get; init; } public bool Tty { get; init; } }
 
 [JsonSourceGenerationOptions(DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
@@ -284,7 +284,7 @@ public sealed class Docker : IDisposable
 
     public sealed class Duplex(Socket socket, NetworkStream stream) : IAsyncDisposable
     {
-        public string ExecId { get; init; } = "";
+        public string ExecId { get; set; } = "";
         public Stream Stream => stream;
         public void CloseWrite() { try { socket.Shutdown(SocketShutdown.Send); } catch (SocketException) { /* peer finished first */ } }
         public ValueTask DisposeAsync() { stream.Dispose(); return ValueTask.CompletedTask; }

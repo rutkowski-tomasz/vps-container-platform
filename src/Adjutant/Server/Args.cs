@@ -41,17 +41,17 @@ public record ServiceFields
 public sealed record CreateArgs : ServiceFields
 {
     [Description("Service name: lowercase letters, digits and dashes")] public required string Name { get; init; }
-    [Description("Project it belongs to; created when missing")] public string Project { get; init; } = "main";
+    [Description("Project it belongs to; created when missing")] public string Project { get; set; } = "main";
     [Description("Public hostname. Omit for a generated one, 'none' for no public address")] public string? Domain { get; init; }
     [Description("True when the source will be uploaded with `adj up`")] public bool Upload { get; init; }
-    [Description("Deploy right away")] public bool Deploy { get; init; } = true;
-    [Description("Return only when the release is live or failed")] public bool Wait { get; init; } = true;
+    [Description("Deploy right away")] public bool Deploy { get; set; } = true;
+    [Description("Return only when the release is live or failed")] public bool Wait { get; set; } = true;
 }
 public sealed record UpdateArgs : ServiceFields
 {
     [Description("Service as 'project/name', a unique name, or its id")] public required string Service { get; init; }
-    [Description("Roll the change out now")] public bool Apply { get; init; } = true;
-    [Description("Return only when the change is live or failed")] public bool Wait { get; init; } = true;
+    [Description("Roll the change out now")] public bool Apply { get; set; } = true;
+    [Description("Return only when the change is live or failed")] public bool Wait { get; set; } = true;
 }
 public sealed record DeployArgs(
     [property: Description("Service as 'project/name', a unique name, or its id")] string Service,

@@ -60,7 +60,7 @@ public static class Detect
         if (Has("index.html") || spec.Mode == BuildMode.Static)
         {
             var root = spec.OutputDir?.Trim('/') ?? ".";
-            return new("Static files", $"FROM scratch\nCOPY {(root == "." ? "." : root)} /\n", null, "/");
+            return new("Static files", null, null, root);
         }
         throw new Refusal("Could not tell how to build this. Add a Dockerfile, or set build.outputDir for static files. Recognised: package.json, *.csproj, go.mod, Cargo.toml, requirements.txt, pyproject.toml, composer.json, index.html.");
     }
