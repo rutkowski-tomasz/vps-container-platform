@@ -4,7 +4,7 @@ import { qr } from "../qr";
 import { Btn, Copy, Empty, Field, Form, Tabs } from "../ui";
 import { aloud, keepAloud } from "../voice";
 
-type S = { baseDomain: string; baseDomainInUse: string; panelHost: string; acmeEmail: string; acmeEnabled: boolean; monthlyBudget: number; ownerName: string; secrets: string[]; dnsZoneId?: string; llmTokensThisMonth: number; assistant: { llmEnabled: boolean; model: string; monthlyTokenCap: number }; autoscale: { enabled: boolean; minNodes: number; maxNodes: number; serverType: string; region: string }; channels: { id: string; type: string; minSeverity: string; deployments: boolean }[]; registries: { host: string; username: string }[]; backupTarget?: { endpoint: string; bucket: string } };
+type S = { baseDomain: string; baseDomainInUse: string; panelHost: string; panelUrl?: string; acmeEmail: string; acmeEnabled: boolean; monthlyBudget: number; ownerName: string; secrets: string[]; dnsZoneId?: string; llmTokensThisMonth: number; assistant: { llmEnabled: boolean; model: string; monthlyTokenCap: number }; autoscale: { enabled: boolean; minNodes: number; maxNodes: number; serverType: string; region: string }; channels: { id: string; type: string; minSeverity: string; deployments: boolean }[]; registries: { host: string; username: string }[]; backupTarget?: { endpoint: string; bucket: string } };
 
 export default function Settings() {
   const [s, { refetch }] = createResource(() => get<S>("settings.get")), tab = () => place()[1] ?? "addresses", again = () => void refetch();
@@ -12,7 +12,7 @@ export default function Settings() {
     <Show when={s.latest} fallback={<Empty>Reading…</Empty>}>{(v) => <div class="page"><Switch>
       <Match when={tab() === "addresses"}><Form action="settings.update" save="Save addresses" done={again} keepEmpty map={(x) => x}>
         <Field label="Domain for your services" hint={v().baseDomain ? <>New services get name-project.{v().baseDomain}. Point *.{v().baseDomain} at your server.</> : <>Without one, services get addresses under {v().baseDomainInUse}, which needs no setup.</>}><input name="baseDomain" value={v().baseDomain} placeholder="apps.example.com" /></Field>
-        <Field label="Address of this control room"><input name="panelHost" value={v().panelHost} placeholder="adjutant.example.com" /></Field>
+        <Field label="Address of this control room" hint={v().panelUrl ? <>It has a certificate and answers at <a href={v().panelUrl}>{v().panelUrl}</a></> : v().acmeEnabled ? "The certificate has not arrived yet. The server must be reachable on port 80." : "With HTTPS on, browsers stop warning and agents can connect directly"}><input name="panelHost" value={v().panelHost} placeholder="adjutant.example.com" /></Field>
         <label class="check"><input type="checkbox" name="acmeEnabled" checked={v().acmeEnabled} />Arrange HTTPS certificates from Let's Encrypt</label>
         <Field label="Email for certificate notices"><input name="acmeEmail" type="email" value={v().acmeEmail} /></Field>
         <Field label="Cloudflare zone id" hint="With a Cloudflare token saved, DNS records follow your services"><input name="dnsZoneId" value={v().dnsZoneId ?? ""} /></Field></Form></Match>

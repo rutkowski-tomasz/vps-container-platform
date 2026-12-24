@@ -13,15 +13,18 @@ export default function Access() {
 }
 
 function Tokens() {
-  const [list, { refetch }] = createResource(() => get<Token[]>("token.list")), [made, setMade] = createSignal<{ name: string; token: string }>(), url = `${location.origin}/mcp`;
+  const [list, { refetch }] = createResource(() => get<Token[]>("token.list")), [made, setMade] = createSignal<{ name: string; token: string }>(), [known] = createResource(() => get<{ panelUrl?: string }>("settings.get"));
+  // Port 7700 answers with the server's own certificate. Browsers let people pass; agents refuse.
+  const base = () => known.latest?.panelUrl ?? location.origin, direct = () => base().startsWith("http:") || new URL(base()).port !== "7700";
   return <div class="page">
     <p class="dim" style={{ "max-width": "70ch" }}>Every agent, CLI and script gets its own token. It may do what you allow, asks you for the rest, and everything it does is written down.</p>
     <Show when={made()} fallback={<Form action="token.create" quiet save="Create token" done={(r) => { setMade({ name: r.data.name ?? "agent", token: r.data.token }); void refetch(); }} map={(v) => { const { project, ...x } = v; return project ? { ...x, project } : x; }}>
       <h2>New token</h2><div class="two"><Field label="Who is it for?"><input name="name" required placeholder="claude-code" /></Field><Field label="May, on its own"><select name="scope"><option value="read">look around</option><option value="write" selected>make changes</option><option value="destructive">do anything, deleting included</option></select></Field></div>
       <div class="two"><Field label="Only in project"><select name="project"><option value="">all projects</option><For each={[...new Set(services().map((s) => s.project))]}>{(p) => <option>{p}</option>}</For></select></Field><Field label="Valid for days" hint="0 means until revoked"><input name="days" type="number" min="0" value="0" /></Field></div>
       <label class="check"><input type="checkbox" name="askAbove" checked />Let it ask me when it needs more than that</label></Form>}>{(m) => <section class="sect"><h2>The token is ready</h2><p>Copy it now. It is not shown again.</p><Snippet text={m().token} />
-        <p class="dim">Claude Code</p><Snippet text={`claude mcp add --transport http adjutant ${url} --header "Authorization: Bearer ${m().token}"`} />
-        <p class="dim">Other agents: an MCP server at {url} with the same header. Terminal and CI:</p><Snippet text={`adj login ${location.origin} ${m().token}`} /><div class="row"><Btn do={() => setMade(undefined)}>Done</Btn></div></section>}</Show>
+        <Show when={direct()} fallback={<><p class="dim">Claude Code, on a computer with adj</p><Snippet text={`adj login ${base()} ${m().token}\nclaude mcp add adjutant -- adj mcp`} /><p class="dim" style={{ "max-width": "70ch" }}>This address uses your server's own certificate. adj remembers and checks it; other programs refuse it. Turn on HTTPS under <a href="#/settings/addresses">Addresses</a> and agents can connect without adj.</p></>}>
+          <p class="dim">Claude Code</p><Snippet text={`claude mcp add --transport http adjutant ${base()}/mcp --header "Authorization: Bearer ${m().token}"`} />
+          <p class="dim">Other agents: an MCP server at {base()}/mcp with the same header. Terminal and CI:</p><Snippet text={`adj login ${base()} ${m().token}`} /></Show><div class="row"><Btn do={() => setMade(undefined)}>Done</Btn></div></section>}</Show>
     <section class="sect"><h2>Tokens in use</h2><Show when={list.latest?.length} fallback={<Empty>{list.loading ? "Reading…" : "None yet."}</Empty>}><div class="wide"><table class="table"><thead><tr><th>Name</th><th>May</th><th>Last used</th><th /></tr></thead><tbody><For each={list.latest}>{(t) => <tr><td class="gold">{t.name}</td><td>{scope[t.scope]}{t.project ? ` in ${t.project}` : ""}{t.askAbove && t.scope !== "destructive" ? ", asks for more" : ""}</td><td>{ago(t.lastUsed)}{t.expiresAt ? <span class="small dim"><br />until {new Date(t.expiresAt).toLocaleDateString("en-GB")}</span> : ""}</td><td class="r"><Btn sure={`Revoke ${t.name}?`} do={async () => { await act("token.revoke", { id: t.id }); void refetch(); }}>Revoke</Btn></td></tr>}</For></tbody></table></div></Show></section>
   </div>;
 }

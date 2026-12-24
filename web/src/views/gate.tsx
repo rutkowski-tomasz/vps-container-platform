@@ -1,6 +1,9 @@
 import { createSignal, Show } from "solid-js";
-import { link, place } from "../state";
+import { act, link, place } from "../state";
 import { Field } from "../ui";
+
+/** A certificate needs a server that the rest of the internet can reach. */
+const open = !/^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|\[|.*\.local$)/.test(location.hostname);
 
 /** First visit creates the owner with the one-time link the installer printed; every other visit signs in. */
 export function Gate(p: { setup: boolean }) {
@@ -9,7 +12,7 @@ export function Gate(p: { setup: boolean }) {
   const submit = async (e: SubmitEvent) => {
     e.preventDefault(); setError(""); setBusy(true);
     const v = Object.fromEntries(new FormData(e.currentTarget as HTMLFormElement)) as Record<string, string>;
-    try { await link.auth(p.setup ? "setup" : "login", p.setup ? { ...v, token: v.token || code() } : v).then((r) => { if (r.needsCode) { setSecond(true); setBusy(false); throw new Error(v.code === undefined ? "" : r.message); } }); location.hash = "#/"; location.reload(); }
+    try { await link.auth(p.setup ? "setup" : "login", p.setup ? { ...v, token: v.token || code() } : v).then((r) => { if (r.needsCode) { setSecond(true); setBusy(false); throw new Error(v.code === undefined ? "" : r.message); } }); if (v.https) await act("settings.update", { acmeEnabled: true }).catch(() => {}); location.hash = "#/"; location.reload(); }
     catch (x) { setError((x as Error).message); setBusy(false); }
   };
   return <div class="gate"><div class="box">
@@ -20,6 +23,7 @@ export function Gate(p: { setup: boolean }) {
       <Field label="Name"><input name="name" required autocomplete="username" autofocus /></Field>
       <Field label="Password" hint={p.setup ? "At least 10 characters" : undefined}><input name="password" type="password" required minlength={p.setup ? 10 : 1} autocomplete={p.setup ? "new-password" : "current-password"} /></Field>
       <Show when={second()}><Field label="Code from your authenticator app" hint="Lost your phone? A recovery code works too"><input name="code" required autocomplete="one-time-code" inputmode="text" autofocus ref={(el) => queueMicrotask(() => el.focus())} /></Field></Show>
+      <Show when={p.setup}><label class="check"><input type="checkbox" name="https" checked={open} /><span>Get free HTTPS certificates<br /><small class="dim">From Let's Encrypt, under their terms. The server has to be reachable on port 80.</small></span></label></Show>
       <Show when={error()}><p class="bad" role="alert">{error()}</p></Show>
       <div class="row"><button class="btn main" disabled={busy()}>{p.setup ? "Create account" : "Sign in"}</button></div>
     </form>

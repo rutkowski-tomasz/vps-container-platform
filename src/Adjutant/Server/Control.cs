@@ -194,6 +194,10 @@ public sealed class Control : IAsyncDisposable
         return $"{(Options.PanelTls ? "https" : "http")}://{ip}:{Options.PanelPort}";
     }
 
+    /// <summary>The control room under a name whose certificate browsers and agents accept, once there is one.</summary>
+    public string? TrustedUrl() => Planner.PanelHosts(Store.Settings).FirstOrDefault(h => Store.Certificates.Find(h) is { PfxSealed.Length: > 0 }) is { } host
+        ? $"https://{host}{(Options.Ports.Https == 443 ? "" : ":" + Options.Ports.Https)}" : null;
+
     public string UrlOf(Domain d)
     {
         var tls = Store.Certificates.Find(d.Host) is { PfxSealed.Length: > 0 };
@@ -239,6 +243,7 @@ public sealed class Control : IAsyncDisposable
         o["secrets"] = new JsonArray([.. s.Secrets.Keys.Where(k => k != "s3").Order().Select(k => (JsonNode?)k)]);
         o["baseDomainInUse"] = Planner.BaseDomain();
         o["panelHosts"] = new JsonArray([.. Planner.PanelHosts(s).Select(h => (JsonNode?)h)]);
+        if (TrustedUrl() is { } url) o["panelUrl"] = url;
         o["llmTokensThisMonth"] = Assistant.TokensThisMonth;
         o["version"] = App.Version;
         return o;
