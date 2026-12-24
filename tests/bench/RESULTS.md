@@ -95,6 +95,9 @@ adj 64 5 22308 2.81ms 4.70ms
 | CPU over two idle minutes | 30 ms, that is 0.025 % of one core |
 | process start to the first proxied answer, five times | 456, 410, 395, 369, 454 ms |
 
+Measured again before the end, after moving with data and email were added: 42.2 MB RSS, 16.8 MB private, 0.033 % of one core,
+and 400 to 620 ms to the first answer over twenty starts, depending on what else the machine did.
+
 This is the control plane, the node agent and the edge together. In the fleet of three (`tests/e2e/fleet.sh`) a server
 that only runs the agent and the edge used 40 MB RSS, 17 MB private.
 

@@ -75,7 +75,7 @@ Control plane, agent and proxy together, at rest with ten running services:
 
 | Memory | Processor | Start to first answer | Size |
 |---|---|---|---|
-| 43 MB, 17 MB of it private | 0.025 % of one core | under half a second | one file of 24 MB |
+| 43 MB, 17 MB of it private | 0.025 % of one core | about half a second | one file of 24 MB |
 
 The proxy with one processor core, 64 connections and answers of 1 KB over plain HTTP:
 
@@ -92,7 +92,7 @@ Freshly installed on the same machine, with nothing deployed yet:
 |---|---|---|---|
 | **Adjutant** | 1 | 34 MB | 0.03 % |
 | Dokploy 0.31 | 12 | 340 MB | 0.3 % |
-| Coolify 4.7 | 34 | 498 MB | 6 %, some of it for failed attempts to reach its own server in the test setup |
+| Coolify 4.7 | 34 | 498 MB | 6 %, part of it for failed attempts to reach its own server in the test setup; its proxy was not running |
 
 All on the same machine with four 2.1 GHz cores, so compare the rows with each other and not with numbers from elsewhere.
 HTTPS and HTTP/2 were not measured. Memory is counted

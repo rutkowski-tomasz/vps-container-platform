@@ -156,6 +156,9 @@ database from its latest backup. Services whose only copy of data was on the los
   power cut, and are compressed after the service goes on. What a program holds only in memory, such as a cache that has
   not been written out, is not part of the copy. A copy that could fill the disk is refused, and says so.
 - Backups in object storage are compressed, not encrypted. Secrets inside the state are. Use a private bucket.
+- A token that may change things can point a service at any Git address, also one inside your network. What answers there
+  has to be a Git repository, so it cannot be read this way, but it can be asked.
+- A webhook has a signature but no expiry, so whoever recorded one can cause the same release again.
 - Visitor limits and logs see the address that connects, or the visitor's own behind Cloudflare. Behind any other CDN it is
   the CDN's.
 
