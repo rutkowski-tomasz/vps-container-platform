@@ -48,6 +48,7 @@ test("nothing that reveals or accepts a credential leaves it in plain sight", as
     await ask("storage.set", { endpoint: "https://s3.example.com", bucket: "b", accessKey: (secrets.accessKey = "access-3c3c9e01"), secretKey: (secrets.secretKey = "secret-5b1f0d2e") }),
     await ask("registry.set", { host: "ghcr.io", username: "ada", password: (secrets.registry = "registry-e9812fd4") }),
     await ask("channel.add", { type: "discord", target: "https://discord.example.com/" + (secrets.channel = "channel-0d5e8a13") }),
+    await ask("channel.add", { type: "email", target: `smtp://me:${(secrets.mail = "mail-77c1f3aa")}@smtp.example.com?from=a@example.com&to=b@example.com` }),
     await ask("service.update", { service: "hush/app", env: { SESSION_SECRET: (secrets.askedEnv = "askedenv-7e7e1c20"), PLAIN: "fine" } }),
     await ask("compose.deploy", { name: "x", project: "hush", yaml: `services: { web: { image: x, environment: { DB_PASSWORD: "${(secrets.askedYaml = "askedyaml-66d1b0aa")}" } } }` }),
   ];

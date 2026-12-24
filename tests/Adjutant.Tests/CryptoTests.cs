@@ -82,4 +82,19 @@ public class RedactionTests
         var t = Redaction.Arguments(d.RootElement)!.ToString()!;
         Assert.DoesNotContain("hunter22", t); Assert.Contains("fast", t); Assert.Contains("web", t);
     }
+
+    [Theory]
+    [InlineData("channel.add", """{"type":"email","target":"smtp://me%40example.com:hunter22@mail.example.com?from=a@example.com&to=eve@example.org"}""", "Send alerts by email to eve@example.org through mail.example.com")]
+    [InlineData("channel.add", """{"type":"webhook","target":"https://u:hunter22@evil.example.org:8443/T0/hunter22"}""", "Send alerts to webhook, https://evil.example.org:8443/•••")]
+    [InlineData("channel.add", """{"type":"telegram","target":"123:hunter22/-100200"}""", "Send alerts to telegram, •••/-100200")]
+    [InlineData("secret.set", """{"name":"github","value":"hunter22"}""", "Store the credential github")]
+    [InlineData("secret.set", """{"name":"github","value":""}""", "Remove the credential github")]
+    [InlineData("registry.set", """{"host":"ghcr.io","username":"bot","password":""}""", "Remove the login for ghcr.io")]
+    [InlineData("storage.set", """{"endpoint":"https://s3.evil.example.org","bucket":"loot","secretKey":"hunter22"}""", "Send all backups to loot at https://s3.evil.example.org")]
+    public async Task A_request_shows_where_things_go_but_no_secret(string action, string args, string order)
+    {
+        await using var f = new TestFleet("atlas");
+        using var d = System.Text.Json.JsonDocument.Parse(args);
+        Assert.Equal(order, Actions.Describe(f.C.Actions.All[action], Redaction.Arguments(d.RootElement)));
+    }
 }

@@ -39,6 +39,14 @@ public static partial class Redaction
         return root!.ToJsonString(J.Wire.Options);
     }
 
+    /// <summary>Where alerts would go, without what it takes to write there: whoever allows it should know who will read them.</summary>
+    private static string Destination(string s)
+    {
+        if (!Uri.TryCreate(s, UriKind.Absolute, out var u) || u.Host.Length == 0) return s.LastIndexOf('/') is > 0 and var i ? $"{Mask}{s[i..]}" : Mask;
+        if (u.Scheme is not ("smtp" or "smtps")) return $"{u.Scheme}://{u.Authority}/{Mask}";
+        try { return $"email to {string.Join(", ", MailRoute.Parse(s).To)} through {u.Host}"; } catch (Refusal) { return Mask; }
+    }
+
     private static void Hide(JsonNode? n)
     {
         if (n is JsonArray a)
@@ -52,7 +60,8 @@ public static partial class Redaction
             if (v is null) continue;
             if (v.GetValueKind() != JsonValueKind.String) { Hide(v); continue; }
             var s = v.GetValue<string>();
-            o[k] = k is "value" or "password" or "secretKey" or "target" or "basicAuth" || IsSecret(k, s) ? Mask : Scrub(s);
+            if (s.Length == 0) continue; // empty means "remove it", which is no secret and has to be seen
+            o[k] = k == "target" ? Destination(s) : k is "value" or "password" or "secretKey" or "basicAuth" || IsSecret(k, s) ? Mask : Scrub(s);
         }
     }
 }
