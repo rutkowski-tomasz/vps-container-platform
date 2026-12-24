@@ -1,0 +1,152 @@
+# Every push: build the interface and the program, run the unit tests, then drive the program against real Docker.
+# A tag like v1.2.3 also makes a release once all of that has passed. scripts/install.sh downloads from there.
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+env:
+  DOTNET_NOLOGO: 1
+  DOTNET_CLI_TELEMETRY_OPTOUT: 1
+
+jobs:
+  web:
+    # A pull request from a branch of this repository was tested when it was pushed.
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.fork
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile && bun run build
+        working-directory: web
+      - uses: actions/upload-artifact@v4
+        with: { name: web, path: web/dist, retention-days: 3, if-no-files-found: error }
+
+  unit:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.fork
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-dotnet@v5
+        with: { dotnet-version: 10.0.x }
+      - run: shellcheck -S warning scripts/*.sh tests/e2e/*.sh tests/bench/*.sh
+      - run: dotnet build tests/Adjutant.Tests -v q
+      - run: ./tests/Adjutant.Tests/bin/Debug/net10.0/Adjutant.Tests
+
+  publish:
+    needs: web
+    strategy:
+      matrix:
+        include:
+          - { arch: x64, os: ubuntu-24.04 }
+          - { arch: arm64, os: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-dotnet@v5
+        with: { dotnet-version: 10.0.x }
+      - uses: actions/download-artifact@v4
+        with: { name: web, path: web/dist }
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq clang zlib1g-dev >/dev/null
+      - run: scripts/build-sqlite.sh
+      - run: dotnet publish src/Adjutant -c Release -r linux-${{ matrix.arch }} -o out
+      - name: One file, for servers as old as Debian 12 and Ubuntu 22.04
+        run: |
+          mkdir assets && mv out/adj assets/adj-linux-${{ matrix.arch }}
+          test -z "$(find out -name '*.so')"
+          newest=$(objdump -T assets/adj-linux-${{ matrix.arch }} | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -n 1)
+          echo "needs $newest, $(du -h assets/* | cut -f 1)"
+          test "$(printf '%s\nGLIBC_2.35\n' "$newest" | sort -V | tail -n 1)" = GLIBC_2.35
+          assets/adj-linux-${{ matrix.arch }} version
+      - uses: actions/upload-artifact@v4
+        with: { name: "adj-linux-${{ matrix.arch }}", path: assets, retention-days: 7, if-no-files-found: error }
+
+  e2e:
+    needs: publish
+    strategy:
+      fail-fast: false
+      matrix:
+        # Suites in one job share a server; run.sh knows which of them can run at the same time.
+        suites: [core access secrets safety, git images gateway, platform, restart recovery]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: oven-sh/setup-bun@v2
+      - uses: actions/download-artifact@v4
+        with: { name: adj-linux-x64, path: artifacts }
+      - run: mv artifacts/adj-linux-x64 artifacts/adj && chmod +x artifacts/adj
+      # The program looks after Docker and cgroups, so it runs as root here as it does on a server.
+      - run: sudo -E env "PATH=$PATH" LIMIT=600 tests/e2e/run.sh test ${{ matrix.suites }}
+      - if: failure()
+        run: sudo tail -n 150 /tmp/adj-e2e/*.log
+
+  ui:
+    needs: publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: oven-sh/setup-bun@v2
+      - uses: actions/download-artifact@v4
+        with: { name: adj-linux-x64, path: artifacts }
+      - run: mv artifacts/adj-linux-x64 artifacts/adj && chmod +x artifacts/adj
+      - run: npm install --no-save --prefix "$RUNNER_TEMP/pw" playwright && npx --prefix "$RUNNER_TEMP/pw" playwright install --with-deps chromium
+      - run: |
+          sudo -E env "PATH=$PATH" tests/e2e/run.sh start
+          export ADJ_UI=http://127.0.0.1:7700 ADJ_EDGE=http://127.0.0.1:8080 PLAYWRIGHT="$RUNNER_TEMP/pw/node_modules/playwright" SHOTS="$RUNNER_TEMP/shots"
+          ADJ_SETUP=$(sudo cat /tmp/adj-e2e/setup-token) bun test web/e2e
+      - if: failure()
+        run: sudo tail -n 150 /tmp/adj-e2e/adj.log
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: screenshots, path: "${{ runner.temp }}/shots", retention-days: 7, if-no-files-found: ignore }
+
+  fleet:
+    # Three machines with systemd: joining, moving, losing and upgrading servers under load.
+    needs: publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - uses: oven-sh/setup-bun@v2
+      - uses: actions/download-artifact@v4
+        with: { name: adj-linux-x64, path: artifacts }
+      - run: mv artifacts/adj-linux-x64 artifacts/adj && chmod +x artifacts/adj
+      - run: sudo -E env "PATH=$PATH" tests/e2e/fleet.sh up
+      - run: sudo -E env "PATH=$PATH" tests/e2e/fleet.sh test
+      - if: failure()
+        run: for n in 1 2 3; do echo "== vps$n"; docker exec "vps$n" journalctl -u adjutant --no-pager -n 120 || true; done
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [unit, e2e, ui, fleet]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with: { pattern: "adj-linux-*", path: assets, merge-multiple: true }
+      - run: |
+          cp scripts/install.sh assets/
+          cd assets
+          sha256sum adj-linux-x64 adj-linux-arm64 install.sh > SHA256SUMS
+          cat SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes adj-linux-x64 adj-linux-arm64 install.sh SHA256SUMS
+        env:
+          GH_TOKEN: ${{ github.token }}

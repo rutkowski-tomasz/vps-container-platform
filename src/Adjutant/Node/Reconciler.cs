@@ -381,7 +381,9 @@ public sealed class Reconciler(Docker docker, Runtimes runtimes, string dataDir,
     {
         if (w.HealthCommand is { Length: > 0 } cmd)
         {
-            var (code, output) = await docker.Exec(c.Id, ["/bin/sh", "-c", cmd], ct: ct);
+            int code; string output;
+            try { (code, output) = await docker.Exec(c.Id, ["/bin/sh", "-c", cmd], ct: ct); }
+            catch (DockerException) { return (false, "the container is restarting"); }
             return (code == 0, $"'{cmd}' exited {code}: {Text.Clip(output.Trim(), 200)}");
         }
         var ip = c.NetworkSettings?.Networks?.Values.Select(n => n.IPAddress).FirstOrDefault(a => !string.IsNullOrEmpty(a));

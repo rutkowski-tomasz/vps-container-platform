@@ -142,7 +142,7 @@ test("upgrading an agent drops no request", async () => {
   const pid = on(2, "systemctl show -p MainPID --value adjutant").out;
   const l = load(2, "pinned.fleet.localhost");
   await Bun.sleep(500);
-  await call("node.upgrade", { node: "vps2" });
+  expect((await call("node.upgrade", { node: "vps2" })).text).toContain("vps2");
   await until("the new process", async () => { const now = on(2, "systemctl show -p MainPID --value adjutant").out; return now !== pid && now !== "0"; });
   await until("it to report in", async () => { const n = await node("vps2"); return n.status === "online" && (await call("node.list")).data.length === 3; });
   await Bun.sleep(3000);
