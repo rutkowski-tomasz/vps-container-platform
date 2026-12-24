@@ -1,0 +1,200 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
+namespace Adjutant.Server;
+
+public sealed partial class Actions
+{
+    private void RegisterFleet()
+    {
+        Add("node.list", Risk.Read, "Servers with load, services and monthly cost", A.NoArgs, (c, _) =>
+        {
+            var list = _c.Store.Nodes.All.OrderByDescending(n => n.Local).ThenBy(n => n.Name, StringComparer.Ordinal).ToList();
+            var cur = _c.Store.Settings.Currency;
+            return new Reply(Text.Table(["node", "status", "size", "cpu", "memory", "disk", "services", "cost"], list.Select(n =>
+            {
+                var m = _c.Metrics.Latest(n.Id);
+                return new[] { n.Name + (n.Local ? "*" : ""), Text.Enum(n.Status) + (n.Cordoned ? ", cordoned" : ""), $"{n.Facts.Cpus}c {Text.Mb(n.Facts.MemoryMb)}", m is null ? "-" : $"{m[0]:0}%", m is null || n.Facts.MemoryMb == 0 ? "-" : $"{100 * m[1] / n.Facts.MemoryMb:0}%", m is null ? "-" : $"{100 * _c.Metrics.DiskFraction(n):0}%", _c.Store.Services.All.Count(s => s.Placement.Contains(n.Id)).ToString(), n.MonthlyCost > 0 ? Text.Money(n.MonthlyCost, cur) : "-" };
+            })), new JsonArray([.. list.Select(n => (JsonNode?)_c.NodeView(n))]));
+        });
+
+        Add("node.join", Risk.Write, "Get the one-line command that adds any Linux server to the fleet. Valid for one hour, for one server", A.JoinArgs, (c, a) =>
+        {
+            var name = a.Name is { Length: > 0 } ? _c.Fleet.Unique(Ids.Slug(a.Name)) : "";
+            string? id = null;
+            if (a.MonthlyCost is { } cost && name.Length > 0) id = _c.Store.Nodes.Put(new FleetNode { Id = Ids.New("node"), Name = name, Status = NodeStatus.Provisioning, MonthlyCost = cost, CreatedAt = DateTimeOffset.UtcNow }).Id;
+            var (_, command) = _c.Fleet.Invite(name, id);
+            return new Reply($"Run this as root on the new server:\n{command}", new JsonObject { ["command"] = command });
+        }, fleet: true);
+
+        Add("node.offers", Risk.Read, "Server types you can order, cheapest first", A.OffersArgs, async (c, a) =>
+        {
+            var offers = (await _c.Fleet.Cloud(a.Provider).Offers(c.Ct)).Where(o => o.MemoryGb >= a.MinMemoryGb && (a.Arch is null || o.Arch == a.Arch)).ToList();
+            return new Reply(Text.Table(["type", "arch", "cpu", "memory", "disk", "month", "per GB", "regions"], offers.Take(25).Select(o => new[] { o.Type, o.Arch, o.Cpus.ToString(), $"{o.MemoryGb:0.#} GB", $"{o.DiskGb} GB", Text.Money(o.Monthly, o.Currency), Text.Money(o.Monthly / (decimal)Math.Max(0.5, o.MemoryGb), o.Currency), string.Join(" ", o.Regions) })),
+                new JsonArray([.. offers.Select(o => (JsonNode?)new JsonObject { ["type"] = o.Type, ["arch"] = o.Arch, ["cpus"] = o.Cpus, ["memoryGb"] = o.MemoryGb, ["diskGb"] = o.DiskGb, ["monthly"] = o.Monthly, ["currency"] = o.Currency, ["regions"] = new JsonArray([.. o.Regions.Select(r => (JsonNode?)r)]) })]));
+        }, fleet: true);
+
+        Add("node.provision", Risk.Destructive, "Order a new server from the provider. Costs money; respects the monthly budget", A.ProvisionArgs, async (c, a) =>
+        {
+            var n = await _c.Fleet.Provision(a.Provider, a.Type, a.Region, a.Name, c.Ct);
+            return new Reply($"Ordered {n.Name} ({a.Type}, {a.Region}) for {Text.Money(n.MonthlyCost, "EUR")} a month. It joins by itself in about two minutes.", _c.NodeView(n));
+        }, fleet: true);
+
+        Add("node.update", Risk.Write, "Rename a node, set its cost, or keep new services away from it", A.NodeUpdateArgs, (c, a) =>
+        {
+            var n = _c.FindNode(a.Node);
+            var name = a.Name is { Length: > 0 } ? Ids.Slug(a.Name) : n.Name;
+            if (name != n.Name && _c.Store.Nodes.All.Any(x => x.Name == name)) throw new Refusal($"There is already a node named {name}.", 409);
+            _c.Store.Nodes.Edit(n.Id, x => x with { Name = name, MonthlyCost = a.MonthlyCost ?? x.MonthlyCost, Cordoned = a.Cordoned ?? x.Cordoned, Status = a.Cordoned == false && x.Status == NodeStatus.Draining ? NodeStatus.Online : x.Status });
+            return $"Updated {name}.";
+        }, fleet: true);
+
+        Add("node.drain", Risk.Destructive, "Move everything movable off a node, without downtime, before maintenance or removal", A.NodeArgs, (c, a) =>
+        {
+            var n = _c.FindNode(a.Node);
+            var before = _c.Store.Services.All.Where(s => s.Placement.Contains(n.Id)).ToList();
+            var (moved, stuck) = _c.Fleet.Drain(n.Id);
+            foreach (var s in before.Where(Fleet.Movable)) _c.EnsureImageBlob(_c.Store.Services.Find(s.Id)!, _c.Store.Services.Find(s.Id)!.Placement);
+            return $"Moving {Text.Plural(moved, "service")} off {n.Name}.{(stuck.Count > 0 ? $" Staying, because their data is there: {string.Join(", ", stuck.Select(s => $"{s.Project}/{s.Name}"))}." : "")}";
+        }, fleet: true);
+
+        Add("node.remove", Risk.Destructive, "Remove a node. If Adjutant ordered it, the server is deleted at the provider and billing stops", A.RemoveNodeArgs, async (c, a) => { var n = _c.FindNode(a.Node); await _c.Fleet.Remove(n.Id, a.Force, c.Ct); return $"Removed {n.Name}."; }, fleet: true);
+
+        Add("node.prune", Risk.Write, "Reclaim disk: old images and build cache. Running services and data are not touched", A.NodeArgs, async (c, a) => { var n = _c.FindNode(a.Node); var r = await _c.Hub.Run(n.Id, new RunTask { TaskId = Ids.New("task"), Kind = "prune", TimeoutSeconds = 600 }, c.Ct); return $"{n.Name}: {r.Output}"; }, fleet: true);
+
+        Add("node.upgrade", Risk.Destructive, "Bring a node's agent to the control plane's version. Containers keep running", A.NodeArgs, async (c, a) =>
+        {
+            var n = _c.FindNode(a.Node);
+            if (n.Local) throw new Refusal("The control plane is upgraded by running the installer again.");
+            var arch = n.Facts.Arch;
+            var file = _c.BinaryFor(arch) ?? throw new Refusal($"The control plane has no {arch} binary to hand out. Put one at {_c.DataDir}/dist/adj-linux-{arch}.", 409);
+            await using var f = File.OpenRead(file);
+            var sha = Convert.ToHexStringLower(await System.Security.Cryptography.SHA256.HashDataAsync(f, c.Ct));
+            _c.Hub.Send(n.Id, new Upgrade($"dist-{arch}", sha));
+            return $"{n.Name} is upgrading to {App.Version}.";
+        }, fleet: true);
+
+        // ── Projects, databases, templates ──────────────────────────────────
+
+        Add("project.list", Risk.Read, "List projects", A.NoArgs, (c, _) => { var ps = _c.Store.Projects.All.Where(p => c.Token?.Project is null || p.Name == c.Token.Project).OrderBy(p => p.Name, StringComparer.Ordinal).ToList(); return new Reply(Text.Table(["project", "services", "about"], ps.Select(p => new[] { p.Name, _c.Store.Services.All.Count(s => s.Project == p.Name).ToString(), p.Description ?? "" })), J.Array(ps, J.Wire.Project)); });
+        Add("project.create", Risk.Write, "Create a project", A.ProjectArgs, (c, a) => { var n = c.Project(a.Name); if (_c.Store.Projects.All.Any(p => p.Name == n)) throw new Refusal($"Project {n} already exists.", 409); _c.Store.Projects.Put(new Project { Id = Ids.New("prj"), Name = n, Description = a.Description, CreatedAt = DateTimeOffset.UtcNow }); return $"Created project {n}."; });
+        Add("project.delete", Risk.Destructive, "Delete an empty project", A.ProjectArgs, (c, a) => { var n = c.Project(a.Name); var p = _c.Store.Projects.All.FirstOrDefault(p => p.Name == n) ?? throw new Refusal($"No project {n}.", 404); if (_c.Store.Services.All.Any(s => s.Project == n)) throw new Refusal($"{n} still has services. Delete them first.", 409); _c.Store.Projects.Remove(p.Id); return $"Deleted project {n}."; });
+
+        Add("database.create", Risk.Write, "Create a managed database with generated credentials and daily backups", A.DatabaseArgs, async (c, a) =>
+        {
+            var e = Engine.All.GetValueOrDefault(a.Engine.ToLowerInvariant() switch { "postgresql" or "pg" => "postgres", "valkey" => "redis", "mongo" => "mongodb", var x => x }) ?? throw new Refusal($"Choose one of {string.Join(", ", Engine.All.Keys)}.");
+            var project = c.Project(a.Project);
+            var name = Ids.Slug(a.Name);
+            var image = a.Version is null ? e.Image : Node.Docker.SplitImage(e.Image).Name + ":" + a.Version;
+            var user = "app"; var password = Secrets.Text(28); var db = Ids.Slug(name).Replace('-', '_');
+            var env = e.Env.Select(x => x.Split('=', 2)).Select(kv => new EnvVar { Key = kv[0], Secret = kv[1] == "{password}", Value = kv[1] switch { "{user}" => user, "{password}" => _c.Vault.Seal(password), "{name}" => db, var v => v } }).ToList();
+            var s = NewService(project, name, ServiceKind.Database, new Source { Type = SourceType.Image, Image = image }) with { Engine = e.Id, Port = e.Port, Env = env, MemoryMb = a.MemoryMb ?? e.MemoryMb, Volumes = [new Volume("data", e.DataPath)], Backup = new BackupPolicy { Enabled = a.Backup }, Health = new HealthCheck { GraceSeconds = 180 }, Node = a.Node is null ? null : _c.FindNode(a.Node).Id };
+            Save(s, project);
+            var r = await Finish(c, _c.Deployer.Start(s, c.Actor, "Created"), a.Wait);
+            return r with { Text = r.Text + $"\nOther services in {project} can use ${{{{{name}.URL}}}} in their environment. Backups {(a.Backup ? "run daily" : "are off")}." };
+        });
+
+        Add("database.url", Risk.Destructive, "Reveal a database connection string, including its password", A.ServiceArgs, (c, a) =>
+        {
+            var s = c.Service(a.Service);
+            var e = Engine.All.GetValueOrDefault(s.Engine ?? "") ?? throw new Refusal($"{s.Name} is not a managed database.");
+            return $"Inside the project:  {_c.Planner.ConnectionUrl(s, e, s.Name, e.Port)}\nFrom other services: use ${{{{{s.Name}.URL}}}}{(s.Ports.Count > 0 ? $"\nFrom outside:        {_c.Planner.ConnectionUrl(s, e, _c.Store.Nodes.Find(s.Placement.FirstOrDefault() ?? "")?.Ip ?? "server", s.Ports[0].Host)}" : "\nIt is not reachable from the internet. To publish it: service.update with publishPorts.")}";
+        });
+
+        Add("template.search", Risk.Read, "Search the one-click catalogue of 340 self-hosted apps", A.TemplateSearchArgs, (c, a) =>
+        {
+            var found = Templates.Search(a.Query, a.Category).ToList();
+            return new Reply(found.Count == 0 ? $"Nothing matches. Categories: {string.Join(", ", Templates.All.Values.Select(t => t.Category).Distinct().Order())}." : Text.Table(["template", "category", "what it is"], found.Take(a.Limit).Select(t => new[] { t.Id, t.Category, Text.Clip(t.Slogan, 100) })) + (found.Count > a.Limit ? $"\n… and {found.Count - a.Limit} more" : ""),
+                new JsonArray([.. found.Take(Math.Max(a.Limit, 1)).Select(t => (JsonNode?)new JsonObject { ["id"] = t.Id, ["title"] = t.Title, ["slogan"] = t.Slogan, ["category"] = t.Category, ["docs"] = t.Docs })]));
+        });
+        Add("template.deploy", Risk.Write, "Deploy an app from the catalogue with generated credentials", A.TemplateDeployArgs, async (c, a) =>
+        {
+            if (!Templates.All.TryGetValue(a.Template, out var t))
+            {
+                var near = Templates.Search(a.Template, null).Take(5).Select(x => x.Id).ToList();
+                throw new Refusal($"No template '{a.Template}'.{(near.Count > 0 ? $" Close: {string.Join(", ", near)}." : "")}", 404);
+            }
+            return await Stack(c, a.Name ?? t.Id, a.Project, t.Compose, t.Port, a.Env, a.Domain, t.Id, a.Wait);
+        });
+        Add("compose.deploy", Risk.Write, "Deploy a docker-compose stack, or update one with the same name. Coolify-style SERVICE_* variables are generated", A.ComposeArgs, (c, a) => Stack(c, a.Name, a.Project, a.Yaml, null, a.Env, a.Domain, null, a.Wait));
+
+        // ── Backups ─────────────────────────────────────────────────────────
+
+        Add("backup.run", Risk.Write, "Back up a database or a service's volumes now", A.ServiceArgs, async (c, a) => { var s = c.Service(a.Service); var r = await _c.Backup(s, c.Ct); return r.Ok ? new Reply($"Backed up {s.Project}/{s.Name}: {Text.Bytes(r.Bytes)} in {r.Seconds:0.#}s, stored in {(r.Location!.StartsWith("s3:", StringComparison.Ordinal) ? "object storage" : "the control plane's disk")}.", J.Node(r, J.Wire.BackupRun)) : throw new Refusal("The backup failed: " + r.Error, 500); });
+        Add("backup.list", Risk.Read, "Backups of a service", A.ServiceArgs, (c, a) => { var s = c.Service(a.Service); var l = _c.Store.Backups.All.Where(b => b.ServiceId == s.Id).OrderByDescending(b => b.At).ToList(); return new Reply(Text.Table(["id", "when", "size", "result"], l.Select(b => new[] { b.Id, Text.Ago(b.At), Text.Bytes(b.Bytes), b.Ok ? "ok" : Text.Clip(b.Error, 80) })), J.Array(l, J.Wire.BackupRun)); });
+        Add("backup.restore", Risk.Destructive, "Overwrite a service's data with a backup. Takes a safety backup first", A.RestoreArgs, async (c, a) => { var s = c.Service(a.Service); return await _c.Restore(s, a.Backup, c.Ct); });
+        Add("backup.policy", Risk.Write, "Change when backups run and how many are kept", A.BackupPolicyArgs, (c, a) => { var s = c.Service(a.Service); if (a.Schedule is not null) Cron.Parse(a.Schedule); if (s.Volumes.Count == 0 && s.Engine is null) throw new Refusal($"{s.Name} keeps no data."); var p = (s.Backup ?? new BackupPolicy()) with { Enabled = a.Enabled }; if (a.Schedule is not null) p = p with { Schedule = a.Schedule }; if (a.Keep is { } k) p = p with { Keep = Math.Clamp(k, 1, 365) }; _c.Store.Services.Edit(s.Id, x => x with { Backup = p }); return $"{s.Project}/{s.Name}: backups {(p.Enabled ? $"on schedule {p.Schedule}, keeping {p.Keep}" : "off")}."; });
+
+        // ── Settings and access ─────────────────────────────────────────────
+
+        Add("settings.get", Risk.Read, "Platform settings, without secrets", A.NoArgs, (c, _) => { var v = _c.SettingsView(); return new Reply(v.ToJsonString(new JsonSerializerOptions(J.Wire.Options) { WriteIndented = true }), v); }, fleet: true);
+        Add("settings.update", Risk.Destructive, "Change platform settings", A.SettingsArgs, (c, a) =>
+        {
+            var s = _c.Store.Settings;
+            string Clean(string h) => h.Length == 0 ? "" : CleanHost(h).TrimStart('*', '.');
+            _c.Store.Save(s with
+            {
+                BaseDomain = a.BaseDomain is null ? s.BaseDomain : Clean(a.BaseDomain), PanelHost = a.PanelHost is null ? s.PanelHost : Clean(a.PanelHost), AcmeEmail = a.AcmeEmail ?? s.AcmeEmail, AcmeEnabled = a.AcmeEnabled ?? s.AcmeEnabled, AcmeDirectory = a.AcmeDirectory ?? s.AcmeDirectory,
+                MonthlyBudget = a.MonthlyBudget ?? s.MonthlyBudget, OwnerName = a.OwnerName ?? s.OwnerName, DnsZoneId = a.DnsZoneId is null ? s.DnsZoneId : a.DnsZoneId.Length == 0 ? null : a.DnsZoneId,
+                Assistant = s.Assistant with { LlmEnabled = a.LlmEnabled ?? s.Assistant.LlmEnabled, Model = a.LlmModel ?? s.Assistant.Model, MonthlyTokenCap = a.LlmMonthlyTokenCap ?? s.Assistant.MonthlyTokenCap },
+                Autoscale = s.Autoscale with { Enabled = a.Autoscale ?? s.Autoscale.Enabled, MinNodes = a.AutoscaleMin ?? s.Autoscale.MinNodes, MaxNodes = a.AutoscaleMax ?? s.Autoscale.MaxNodes, ServerType = a.AutoscaleType ?? s.Autoscale.ServerType, Region = a.AutoscaleRegion ?? s.Autoscale.Region },
+            });
+            _c.DomainsChanged();
+            return "Saved.";
+        }, fleet: true);
+        Add("secret.set", Risk.Destructive, "Store a credential, encrypted. It can be used but never read back", A.SecretArgs, (c, a) => { var s = _c.Store.Settings; var d = new Dictionary<string, string>(s.Secrets); if (a.Value.Length == 0) d.Remove(a.Name); else d[a.Name] = _c.Vault.Seal(a.Value.Trim()); _c.Store.Save(s with { Secrets = d }); return a.Value.Length == 0 ? $"Removed {a.Name}." : $"Stored {a.Name}."; }, fleet: true);
+        Add("storage.set", Risk.Destructive, "Send backups to S3-compatible object storage", A.StorageArgs, async (c, a) =>
+        {
+            var target = new S3Settings { Endpoint = a.Endpoint, Bucket = a.Bucket, Region = a.Region, AccessKey = a.AccessKey, Prefix = a.Prefix.Trim('/') };
+            await new S3(target, a.SecretKey).List(target.Prefix + "/", c.Ct); // prove it works before saving
+            var s = _c.Store.Settings;
+            _c.Store.Save(s with { BackupTarget = target, Secrets = new Dictionary<string, string>(s.Secrets) { ["s3"] = _c.Vault.Seal(a.SecretKey) } });
+            return $"Backups now go to {a.Bucket} at {a.Endpoint}.";
+        }, fleet: true);
+        Add("registry.set", Risk.Destructive, "Store a container registry login", A.RegistryArgs, (c, a) => { var s = _c.Store.Settings; var l = s.Registries.Where(r => r.Host != a.Host).ToList(); if (a.Password.Length > 0) l.Add(new RegistryLogin { Host = a.Host, Username = a.Username, Password = _c.Vault.Seal(a.Password) }); _c.Store.Save(s with { Registries = l }); _c.Planner.Push(); return a.Password.Length > 0 ? $"Stored the login for {a.Host}." : $"Removed the login for {a.Host}."; }, fleet: true);
+        Add("channel.add", Risk.Destructive, "Send alerts to Discord, Slack, Telegram, ntfy or a webhook. Sends a test message", A.ChannelArgs, async (c, a) =>
+        {
+            if (a.Type is not ("discord" or "slack" or "telegram" or "ntfy" or "webhook")) throw new Refusal("The type is discord, slack, telegram, ntfy or webhook.");
+            var ch = new NotifyChannel { Id = Ids.New("chn"), Type = a.Type, Target = _c.Vault.Seal(a.Target), MinSeverity = a.MinSeverity, Deployments = a.Deployments };
+            if (await _c.Notifier.Send(ch, "Adjutant is connected", "Alerts will arrive here.", Severity.Info, true) is { } err) throw new Refusal($"The test message failed: {err}", 502);
+            var s = _c.Store.Settings;
+            _c.Store.Save(s with { Channels = [.. s.Channels, ch] });
+            return $"Alerts from {Text.Enum(a.MinSeverity)} up go to {a.Type}. A test message is on its way.";
+        }, fleet: true);
+        Add("channel.remove", Risk.Destructive, "Stop sending alerts to a channel", A.IdArgs, (c, a) => { var s = _c.Store.Settings; _c.Store.Save(s with { Channels = [.. s.Channels.Where(x => x.Id != a.Id)] }); return "Removed."; }, fleet: true);
+
+        Add("token.create", Risk.Destructive, "Create an access token for an agent, a CLI or CI. Shown once", A.TokenArgs, (c, a) =>
+        {
+            var secret = "adj_" + Secrets.Token(24);
+            var t = _c.Store.Tokens.Put(new ApiToken { Id = Ids.New("tok"), Name = Text.Clip(a.Name.Trim(), 60), Hash = Secrets.Sha256(secret), Scope = a.Scope, AskAbove = a.AskAbove, Project = a.Project is null ? null : Ids.Slug(a.Project), CreatedAt = DateTimeOffset.UtcNow, ExpiresAt = a.Days > 0 ? DateTimeOffset.UtcNow.AddDays(a.Days) : null });
+            return new Reply($"Token for {t.Name}: {secret}\nIt can run {Text.Enum(t.Scope)} actions{(t.AskAbove ? "; anything riskier asks you first" : "")}. This is the only time it is shown.", new JsonObject { ["token"] = secret, ["id"] = t.Id });
+        }, fleet: true);
+        Add("token.list", Risk.Read, "Access tokens and when they were last used", A.NoArgs, (c, _) => { var l = _c.Store.Tokens.All.OrderByDescending(t => t.LastUsed ?? t.CreatedAt).ToList(); return new Reply(Text.Table(["id", "name", "scope", "project", "last used"], l.Select(t => new[] { t.Id, t.Name, Text.Enum(t.Scope) + (t.AskAbove ? ", asks above" : ""), t.Project ?? "all", t.LastUsed is { } u ? Text.Ago(u) : "never" })), J.Array(l.Select(t => t with { Hash = "" }), J.Wire.ApiToken)); }, fleet: true);
+        Add("token.revoke", Risk.Destructive, "Revoke an access token immediately", A.IdArgs, (c, a) => _c.Store.Tokens.Remove(a.Id) ? "Revoked." : throw new Refusal("No such token.", 404), fleet: true);
+    }
+
+    private async Task<Reply> Stack(Call c, string rawName, string rawProject, string yaml, int? port, Dictionary<string, string?>? env, string? domain, string? template, bool wait)
+    {
+        var project = c.Project(rawProject);
+        var name = Ids.Slug(rawName);
+        var existing = _c.Store.Services.All.FirstOrDefault(s => s.Project == project && s.Name == name);
+        if (existing is not null && (existing.Kind != ServiceKind.Compose || template is not null)) throw new Refusal($"{project}/{name} already exists. Choose another name.", 409);
+        var s = existing ?? NewService(project, name, ServiceKind.Compose, new Source { Type = SourceType.Compose }) with { MemoryMb = 1024, Health = new HealthCheck { GraceSeconds = 300 } };
+        var stackName = project is "main" ? name : $"{name}-{project}";
+        var r = ComposeImporter.Import(yaml, stackName, _c.Planner.BaseDomain(), port, _c.Vault, existing?.Env);
+        var domains = existing?.Domains.Count > 0 ? existing.Domains : r.Domains;
+        var values = r.Env;
+        if (domain is { Length: > 0 } && domains.Count > 0)
+        {
+            // The generated hostname is baked into URL variables too, so swap it everywhere.
+            var (from, to) = (domains[0].Host, CleanHost(domain));
+            domains = [.. domains.Select(d => d.Host == from ? d with { Host = to, Generated = false } : d)];
+            values = [.. values.Select(e => e.Secret ? e : e with { Value = e.Value.Replace(from, to) })];
+        }
+        s = s with { Source = new Source { Type = SourceType.Compose, Compose = yaml, Template = template }, Env = env is null ? values : MergeEnv(values, env), Domains = domains };
+        var missing = r.Required.Where(k => s.Env.FirstOrDefault(e => e.Key == k) is null or { Value: "" }).ToList();
+        if (existing is null) Save(s, project); else { _c.Store.Services.Edit(s.Id, _ => s); _c.DomainsChanged(); }
+        var reply = await Finish(c, _c.Deployer.Start(s, c.Actor, existing is null ? template is null ? "Created" : $"Installed {template}" : "Stack changed"), wait);
+        return missing.Count == 0 ? reply : reply with { Text = reply.Text + $"\nThese variables are empty and may be needed: {string.Join(", ", missing)}." };
+    }
+}

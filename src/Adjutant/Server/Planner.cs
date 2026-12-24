@@ -1,0 +1,166 @@
+using System.Text.RegularExpressions;
+
+namespace Adjutant.Server;
+
+/// <summary>Turns fleet state into one complete NodeSpec per node, and sends it only when it differs from the last one.</summary>
+public sealed partial class Planner(Store store, Vault vault, Hub hub)
+{
+    private readonly Dictionary<string, string> _sent = [];
+    private readonly Lock _gate = new();
+    private long _revision = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+    private readonly Dictionary<string, string> _acme = [];
+    private Timer? _debounce;
+
+    public const string LocalNode = "node_local";
+
+    public void SetChallenge(string token, string? answer) { lock (_gate) if (answer is null) _acme.Remove(token); else _acme[token] = answer; PushNow(); }
+
+    /// <summary>Several edits in a row become one push.</summary>
+    public void Push() { lock (_gate) { _debounce ??= new Timer(_ => PushNow()); _debounce.Change(40, Timeout.Infinite); } }
+
+    public void Forget(string node) { lock (_gate) _sent.Remove(node); }
+
+    public void PushNow()
+    {
+        lock (_gate)
+        {
+            foreach (var node in hub.ConnectedNodes)
+            {
+                try
+                {
+                    var spec = SpecFor(node);
+                    var body = J.Write(spec, J.Wire.NodeSpec);
+                    if (_sent.GetValueOrDefault(node) == body) continue;
+                    if (hub.Send(node, new Desired(spec with { Revision = Interlocked.Increment(ref _revision) }))) _sent[node] = body;
+                }
+                catch (Exception e) { Log.Error("planner", $"no spec for {node}", e); }
+            }
+        }
+    }
+
+    public NodeSpec SpecFor(string nodeId)
+    {
+        var settings = store.Settings;
+        var gates = new Dictionary<int, TcpGate>();
+        var workloads = new List<Workload>();
+        foreach (var s in store.Services.All.OrderBy(s => s.Id, StringComparer.Ordinal))
+        {
+            var replicas = s.Placement.Count(n => n == nodeId);
+            if (replicas == 0 || s.ActiveDeployment is null || store.Deployments.Find(s.ActiveDeployment) is not { } dep) continue;
+            workloads.Add(Render(s, dep, nodeId, replicas, gates));
+        }
+        // Databases stay reachable for people on this node's tooling even when nobody references them yet.
+        return new NodeSpec
+        {
+            NodeId = nodeId,
+            Workloads = workloads,
+            Routes = Routes(settings),
+            Peers = [.. store.Nodes.All.Where(n => n.Id != nodeId && n.Facts.LinkFingerprint.Length > 0 && n.Facts.LinkPort > 0).OrderBy(n => n.Id, StringComparer.Ordinal).Select(n => new Peer(n.Id, n.Ip, n.Facts.LinkPort, n.Facts.LinkFingerprint))],
+            Gates = [.. gates.Values.OrderBy(g => g.ListenPort)],
+            Certs = [.. store.Certificates.All.Where(c => c.PfxSealed.Length > 0).OrderBy(c => c.Id, StringComparer.Ordinal).Select(c => new CertBundle(c.Id, vault.Unseal(c.PfxSealed), c.NotAfter))],
+            AcmeTokens = new SortedDictionary<string, string>(_acme),
+            Registries = [.. settings.Registries.Select(r => r with { Password = vault.Unseal(r.Password) })],
+        };
+    }
+
+    private List<Route> Routes(Settings settings)
+    {
+        var routes = new List<Route>();
+        foreach (var s in store.Services.All.OrderBy(s => s.Id, StringComparer.Ordinal))
+            foreach (var d in s.Domains)
+                routes.Add(new Route { Host = d.Host, PathPrefix = d.PathPrefix, ServiceId = s.Id, Port = d.Port, ComposeService = d.ComposeService, RedirectTo = d.RedirectTo, BasicAuth = d.BasicAuth, Nodes = [.. s.Placement.Distinct()] });
+        foreach (var host in PanelHosts(settings)) routes.Add(new Route { Host = host, Panel = true, Nodes = [LocalNode] });
+        return routes;
+    }
+
+    public IEnumerable<string> PanelHosts(Settings settings)
+    {
+        if (settings.PanelHost.Length > 0) yield return settings.PanelHost;
+        if (store.Nodes.Find(LocalNode)?.Ip is { Length: > 0 } ip) { yield return $"adjutant.{ip.Replace('.', '-')}.sslip.io"; }
+    }
+
+    public string BaseDomain()
+    {
+        var b = store.Settings.BaseDomain;
+        if (b.Length > 0) return b;
+        var ip = store.Nodes.Find(LocalNode)?.Ip;
+        return string.IsNullOrEmpty(ip) ? "localhost" : $"{ip.Replace('.', '-')}.sslip.io";
+    }
+
+    // ── Workloads ───────────────────────────────────────────────────────────
+
+    private Workload Render(Service s, Deployment dep, string nodeId, int replicas, Dictionary<int, TcpGate> gates)
+    {
+        var engine = s.Engine is not null ? Engine.All.GetValueOrDefault(s.Engine) : null;
+        var env = s.Env.Select(e => $"{e.Key}={Resolve(s, vault.Unseal(e.Value), nodeId, gates)}").ToList();
+        env.Add($"ADJ_SERVICE={s.Name}");
+        env.Add($"ADJ_PROJECT={s.Project}");
+        if (dep.Commit is { } c) env.Add($"ADJ_COMMIT={c}");
+        var command = s.Command is { Length: > 0 } cmd ? Text.SplitCommand(cmd) : engine is not null ? Text.SplitCommand(engine.Command(s.MemoryMb)) : [];
+        return new Workload
+        {
+            ServiceId = s.Id, Name = s.Name, Project = s.Project, Kind = s.Kind, DeploymentId = dep.Id,
+            Image = dep.Image ?? "", ImageBlob = dep.BuiltOn is not null && dep.BuiltOn != nodeId ? $"image-{dep.Id}" : null, Site = dep.Site,
+            Compose = s.Kind == ServiceKind.Compose ? Unwrap(s, dep) : null,
+            Port = s.Port ?? dep.DetectedPort, Command = command, Replicas = replicas, MemoryMb = s.MemoryMb, Cpu = s.Cpu, Env = env,
+            Volumes = s.Volumes, Ports = s.Ports, Health = s.Health, HealthCommand = engine?.Health,
+            SleepAfterSeconds = s.SleepAfterSeconds, Stopped = s.Stopped,
+        };
+    }
+
+    private string Unwrap(Service s, Deployment dep) => ComposeRenderer.Render(s, dep.Id, vault);
+
+    [GeneratedRegex(@"\$\{\{\s*(?:([a-z0-9-]+)/)?([a-z0-9-]+)\.([A-Za-z_][A-Za-z0-9_]*)\s*\}\}")]
+    private static partial Regex Reference();
+
+    /// <summary>
+    /// ${{db.URL}}, ${{api.HOST}}, ${{shop/api.PORT}}, ${{db.POSTGRES_USER}}. Resolved per node: neighbours
+    /// talk directly, anything remote or sleepy goes through a gate on this node. When a service moves, its
+    /// dependants' environment changes and they roll on their own.
+    /// </summary>
+    public string Resolve(Service from, string value, string nodeId, Dictionary<int, TcpGate> gates, int depth = 0)
+    {
+        if (depth > 5 || !value.Contains("${{", StringComparison.Ordinal)) return value;
+        return Reference().Replace(value, m =>
+        {
+            var project = m.Groups[1].Success ? m.Groups[1].Value : from.Project;
+            var target = store.Services.All.FirstOrDefault(x => x.Project == project && x.Name == m.Groups[2].Value);
+            if (target is null) return "";
+            var key = m.Groups[3].Value;
+            var port = target.Port ?? (target.ActiveDeployment is { } d ? store.Deployments.Find(d)?.DetectedPort : null) ?? 80;
+            string host; var via = port;
+            var near = target.Placement.Contains(nodeId) && target.Project == from.Project && target.SleepAfterSeconds == 0;
+            if (near) host = target.Name;
+            else
+            {
+                host = "host.adj.internal"; via = target.LinkPort;
+                var where = target.Placement.Contains(nodeId) ? nodeId : target.Placement.FirstOrDefault();
+                if (where is not null) gates[target.LinkPort] = new TcpGate(target.Id, where, target.LinkPort, port);
+            }
+            string Env(string k) => target.Env.FirstOrDefault(e => e.Key == k) is { } e ? Resolve(target, vault.Unseal(e.Value), nodeId, gates, depth + 1) : "";
+            return key switch
+            {
+                "HOST" => host,
+                "PORT" => via.ToString(),
+                "URL" when target.Engine is { } en && Engine.All.TryGetValue(en, out var engine) => ConnectionUrl(target, engine, host, via),
+                "URL" => $"http://{host}:{via}",
+                "PUBLIC_URL" => target.Domains.FirstOrDefault() is { } dom ? $"https://{dom.Host}" : "",
+                _ => Env(key),
+            };
+        });
+    }
+
+    public string ConnectionUrl(Service db, Engine engine, string host, int port)
+    {
+        string Value(string marker)
+        {
+            var key = engine.Env.FirstOrDefault(e => e.EndsWith("={" + marker + "}", StringComparison.Ordinal))?.Split('=')[0];
+            return key is null ? "" : db.Env.FirstOrDefault(e => e.Key == key) is { } e ? vault.Unseal(e.Value) : "";
+        }
+        return engine.Url.Replace("{user}", Uri.EscapeDataString(Value("user"))).Replace("{password}", Uri.EscapeDataString(Value("password"))).Replace("{name}", Value("name")).Replace("{host}", host).Replace("{port}", port.ToString());
+    }
+
+    /// <summary>Services whose environment mentions this one.</summary>
+    public IEnumerable<Service> Dependants(Service target) =>
+        store.Services.All.Where(s => s.Id != target.Id && s.Env.Any(e => Reference().Matches(vault.Unseal(e.Value)).Any(m => m.Groups[2].Value == target.Name && (m.Groups[1].Success ? m.Groups[1].Value : s.Project) == target.Project)));
+}

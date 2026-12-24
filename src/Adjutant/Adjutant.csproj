@@ -1,0 +1,49 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <AssemblyName>adj</AssemblyName>
+    <RootNamespace>Adjutant</RootNamespace>
+    <OutputType>Exe</OutputType>
+
+    <!-- One small native binary: no JIT, no runtime install, ~20 MB idle RSS. -->
+    <PublishAot>true</PublishAot>
+    <StripSymbols>true</StripSymbols>
+    <IlcFoldIdenticalMethodBodies>true</IlcFoldIdenticalMethodBodies>
+    <EnableRequestDelegateGenerator>true</EnableRequestDelegateGenerator>
+    <JsonSerializerIsReflectionEnabledByDefault>false</JsonSerializerIsReflectionEnabledByDefault>
+    <EventSourceSupport>false</EventSourceSupport>
+    <UseSystemResourceKeys>false</UseSystemResourceKeys>
+
+    <!-- Memory over throughput: this shares a 4 GB VPS with the workloads. -->
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
+    <RetainVMGarbageCollection>false</RetainVMGarbageCollection>
+
+    <GenerateStaticWebAssetEndpoints>false</GenerateStaticWebAssetEndpoints>
+    <StaticWebAssetsEnabled>false</StaticWebAssetsEnabled>
+    <EnableDefaultContentItems>false</EnableDefaultContentItems>
+    <InterceptorsNamespaces>$(InterceptorsNamespaces);Microsoft.AspNetCore.Http.Generated</InterceptorsNamespaces>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="5" />
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.*" />
+    <PackageReference Include="Yarp.ReverseProxy" Version="2.3.*" />
+    <PackageReference Include="YamlDotNet" Version="18.*" />
+  </ItemGroup>
+
+  <!-- UI bundle: built by web/, brotli-compressed at build time, embedded so serving it costs no compression. -->
+  <ItemGroup>
+    <EmbeddedResource Include="../../web/dist/**/*" LinkBase="ui" LogicalName="ui/$([System.String]::Copy('%(RecursiveDir)').Replace('\','/'))%(Filename)%(Extension)" />
+    <EmbeddedResource Include="Assets/**/*" LogicalName="assets/$([System.String]::Copy('%(RecursiveDir)').Replace('\','/'))%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <!-- With native/libe_sqlite3.a present (scripts/build-sqlite.sh) SQLite is linked in: a true single file. -->
+  <ItemGroup Condition="Exists('../../native/$(RuntimeIdentifier)/libe_sqlite3.a')">
+    <DirectPInvoke Include="e_sqlite3" />
+    <NativeLibrary Include="../../native/$(RuntimeIdentifier)/libe_sqlite3.a" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Adjutant.Tests" />
+  </ItemGroup>
+</Project>
