@@ -3,6 +3,7 @@ using System.Net.Sockets;
 using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Threading.Channels;
 using Adjutant.Node;
 using Adjutant.Server;
@@ -153,6 +154,7 @@ public sealed class RemoteBlobs(Membership m) : IBlobs
                 req.Content = new StreamContent(File.OpenRead(file));
                 using var res = await _http.SendAsync(req, ct);
                 if (res.StatusCode == HttpStatusCode.Forbidden) throw new Refusal($"The control plane does not accept '{id}' from this node.", 403);
+                if (res.StatusCode == HttpStatusCode.InsufficientStorage) throw new Refusal(JsonNode.Parse(await res.Content.ReadAsStringAsync(ct))?["error"]?.ToString() ?? "The control plane's disk is full.", 507);
                 res.EnsureSuccessStatusCode();
                 return;
             }

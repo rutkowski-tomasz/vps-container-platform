@@ -133,7 +133,7 @@ public sealed class Control : IAsyncDisposable
         {
             foreach (var j in s.Jobs.Where(j => !j.Paused && Cron.Parse(j.Schedule).Matches(now)))
                 _ = Task.Run(async () => { try { await RunJob(s, j, _stop.Token); } catch (Exception e) { Watch.Open("job", s.Id, Severity.Warning, $"Job {j.Name} on {s.Name} could not run", e.Message, null); } });
-            if (s.Backup is { Enabled: true } b && Cron.Parse(b.Schedule).Matches(now)) _ = Task.Run(() => Backup(s, _stop.Token));
+            if (s.Backup is { Enabled: true } b && Cron.Parse(b.Schedule).Matches(now)) _ = Task.Run(() => Backup(s, false, _stop.Token));
         }
     }
 
@@ -266,7 +266,8 @@ public sealed class Control : IAsyncDisposable
 
     public void Announce(Approval a)
     {
-        foreach (var c in Store.Settings.Channels) _ = Notifier.Send(c, $"{a.By.Name} asks for permission", $"{a.Summary}{(a.Why is null ? "" : $"\n{a.Why}")}", Severity.Warning, false, Telegram.For(a));
+        var (exact, buttons) = Telegram.For(a, TrustedUrl());
+        foreach (var c in Store.Settings.Channels) _ = Notifier.Send(c, $"{a.By.Name} asks for permission", c.Listen ? exact : $"{a.Summary}{(a.Why is null ? "" : $"\n{a.Why}")}", Severity.Warning, false, c.Listen ? (System.Text.Json.Nodes.JsonArray)buttons.DeepClone() : null);
     }
 
     // ── Work on services ────────────────────────────────────────────────────
@@ -341,18 +342,21 @@ public sealed class Control : IAsyncDisposable
 
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _copying = new();
 
-    public async Task<BackupRun> Backup(Service s, CancellationToken ct)
+    /// <summary>The backup each running restore reads from, by service. It must outlive the restore.</summary>
+    private readonly ConcurrentDictionary<string, string> _restoring = new();
+
+    public async Task<BackupRun> Backup(Service s, bool extra, CancellationToken ct)
     {
         // One at a time on each server: they all start at the same minute, and the disk has other work too.
         var turn = _copying.GetOrAdd(s.Placement.FirstOrDefault() ?? "", _ => new(1, 1));
         await turn.WaitAsync(ct);
-        try { return await BackupNow(s, ct); } finally { turn.Release(); }
+        try { return await BackupNow(s, extra, ct); } finally { turn.Release(); }
     }
 
-    private async Task<BackupRun> BackupNow(Service s, CancellationToken ct)
+    private async Task<BackupRun> BackupNow(Service s, bool extra, CancellationToken ct)
     {
         var id = Ids.New("bak");
-        var run = new BackupRun { Id = id, ServiceId = s.Id, At = DateTimeOffset.UtcNow };
+        var run = new BackupRun { Id = id, ServiceId = s.Id, At = DateTimeOffset.UtcNow, Extra = extra };
         try
         {
             if (!s.KeepsData) throw new Refusal($"{s.Name} keeps no data, so there is nothing to back up.");
@@ -374,11 +378,13 @@ public sealed class Control : IAsyncDisposable
         catch (Exception e) when (e is not OperationCanceledException)
         {
             run = run with { Error = Text.Clip(e.Message, 500) };
-            Watch.Open("backup", s.Id, Severity.Critical, $"Backup of {s.Project}/{s.Name} failed", e.Message, null);
+            if (e.Message != NodeHost.NothingYet) Watch.Open("backup", s.Id, Severity.Critical, $"Backup of {s.Project}/{s.Name} failed", e.Message, null);
         }
         Store.Backups.Put(run);
         var mine = Store.Backups.All.Where(b => b.ServiceId == s.Id).OrderByDescending(b => b.At).ToList();
-        foreach (var old in mine.Where(b => b.Ok).Skip(s.Backup?.Keep ?? 7).Concat(mine.Where(b => !b.Ok).Skip(5)).ToList()) await Forget(old, ct);
+        var keep = s.Backup?.Keep ?? 7;
+        foreach (var old in mine.Where(b => b.Ok && !b.Extra).Skip(keep).Concat(mine.Where(b => b.Ok && b.Extra).Skip(keep)).Concat(mine.Where(b => !b.Ok).Skip(5)).ToList())
+            if (_restoring.GetValueOrDefault(s.Id) != old.Id) await Forget(old, ct);
         return run;
     }
 
@@ -393,23 +399,37 @@ public sealed class Control : IAsyncDisposable
         catch (Exception e) when (e is HttpRequestException or Refusal) { Log.Warn("backup", $"could not delete {b.Location}: {e.Message}"); }
     }
 
-    public async Task<Reply> Restore(Service s, string? backup, CancellationToken ct)
+    public async Task<Reply> Restore(Service s, string? backup, bool skipCopy, CancellationToken ct)
     {
         var all = Store.Backups.All.Where(b => b.ServiceId == s.Id && b.Ok).OrderByDescending(b => b.At).ToList();
         var from = backup is null ? all.FirstOrDefault() : all.FirstOrDefault(b => b.Id == backup);
         if (from is null) throw new Refusal(all.Count == 0 ? $"{s.Name} has no good backup." : $"No backup '{backup}'. See backup.list.", 404);
         var node = s.Placement.FirstOrDefault() ?? throw new Refusal($"{s.Name} is not running anywhere. Deploy it first, then restore.", 409);
-        var blob = $"backup-{s.Id}-restore-{Ids.New("r")}";
-        if (from.Location!.StartsWith("s3:", StringComparison.Ordinal)) await (ObjectStorage() ?? throw new Refusal("The object storage that holds this backup is no longer configured.", 409)).Client.Get(from.Location[3..], Blobs.PathOf(blob), ct);
-        else File.Copy(Blobs.PathOf(from.Location[6..]), Blobs.PathOf(blob), true); // the original may be rotated out by the safety copy below
+        if (!_restoring.TryAdd(s.Id, from.Id)) throw new Refusal($"{s.Name} is already being restored.", 409);
+        string? fetched = null;
         try
         {
-            var safety = await Backup(s, ct);
+            var blob = from.Location![6..];
+            if (from.Location.StartsWith("s3:", StringComparison.Ordinal))
+            {
+                var s3 = ObjectStorage() ?? throw new Refusal("The object storage that holds this backup is no longer configured.", 409);
+                blob = fetched = $"backup-{s.Id}-restore-{Ids.New("r")}";
+                Blobs.NeedRoom(from.Bytes);
+                await s3.Client.Get(from.Location[3..], Blobs.PathOf(blob), ct);
+            }
+            else if (!File.Exists(Blobs.PathOf(blob))) throw new Refusal("The file of this backup is gone from the control plane's disk. Nothing was changed.", 404);
+            var undo = " No copy was made of the state before.";
+            if (!skipCopy)
+            {
+                var safety = await Backup(s, true, ct);
+                if (safety.Error == NodeHost.NothingYet) undo = "";
+                else if (safety.Ok) undo = $" The state just before is kept as {safety.Id}.";
+                else throw new Refusal($"Nothing was changed, because the data that is there now could not be copied first: {safety.Error} If it does not matter, restore with skipCopy=true.", 409);
+            }
             var r = await Hub.Run(node, new RunTask { TaskId = Ids.New("task"), Kind = "restore", ServiceId = s.Id, Engine = s.Engine, Blob = blob, Volumes = [.. s.Volumes.Select(v => v.Name)], TimeoutSeconds = 3600 }, ct);
-            var undo = safety.Ok ? $" The state just before is kept as {safety.Id}." : " No safety copy could be made of the state before.";
             return r.Ok ? $"Restored {s.Project}/{s.Name} to {Text.Ago(from.At)}.{undo}" : throw new Refusal($"The restore failed: {r.Output}{undo}", 500);
         }
-        finally { Blobs.Delete(blob); }
+        finally { _restoring.TryRemove(s.Id, out _); if (fetched is not null) Blobs.Delete(fetched); }
     }
 
     public async ValueTask DisposeAsync()

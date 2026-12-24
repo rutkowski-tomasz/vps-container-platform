@@ -86,7 +86,7 @@ test("an app's volume is copied and restored, and a broken archive changes nothi
   const broken = (await call("backup.run", { service: box })).data;
   const [file] = [...new Glob(`**/${broken.location.slice(6)}`).scanSync({ cwd: DATA })];
   await Bun.write(join(DATA, file!), "this is not an archive");
-  await expect(call("backup.restore", { service: box, backup: broken.id })).rejects.toThrow(/restore failed/);
+  await expect(call("backup.restore", { service: box, backup: broken.id })).rejects.toThrow(/restore failed|Nothing was changed/);
   await up();
   expect(await run("cat '/files/a b/.hidden'")).toBe("one");
 }, T);

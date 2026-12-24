@@ -118,7 +118,7 @@ public static class Recovery
             try
             {
                 for (var i = 0; i < 300 && !c.Hub.StatusOf(s.Id).Any(x => x.Status.State == RunState.Running); i++) await Task.Delay(2000, ct);
-                c.Say(Actor.System, "restored", $"{s.Project}/{s.Name}", (await c.Restore(s, from.Id, ct)).Text);
+                c.Say(Actor.System, "restored", $"{s.Project}/{s.Name}", (await c.Restore(s, from.Id, true, ct)).Text);
             }
             catch (Refusal e) { c.Watch.Open("restore", s.Id, Severity.Critical, $"{s.Project}/{s.Name} is back, but without its data", $"Restoring backup {from.Id} failed: {e.Message}", null); }
         }

@@ -3,7 +3,7 @@ import { render } from "solid-js/web";
 import "./style.css";
 import { approvals, demo, fleet, full, go, incidents, link, moving, nodes, place, services, start, toasts, useLink } from "./state";
 import { Reactor, type Hit } from "./reactor";
-import { answer, ask, brief, canListen, confirm, heard, level, listen, mode, setAnswer } from "./voice";
+import { answer, ask, brief, canListen, confirm, dismiss, heard, level, listen, mode, setAnswer } from "./voice";
 import { Btn, Dot } from "./ui";
 import { mb, rate, stateWord } from "./format";
 import { Bridge } from "./views/bridge";
@@ -80,15 +80,15 @@ function AskBar() {
     else if (e.key === "ArrowUp" && back > 0) { e.preventDefault(); type(history[--back]); } else if (e.key === "ArrowDown" && back < history.length) { back++; type(history[back] ?? ""); }
     else if (e.key === "Escape") { if (text()) type(""); else input.blur(); }
   };
-  onMount(() => { const k = (e: KeyboardEvent) => { const el = e.target as HTMLElement, typing = /INPUT|TEXTAREA|SELECT/.test(el.tagName) || !!el.closest?.(".xterm"); if ((e.key === "/" && !typing) || (e.key === "k" && (e.metaKey || e.ctrlKey))) { e.preventDefault(); input.focus(); } else if (e.key === "Escape" && !typing) { if (answer()) setAnswer(undefined); else go("bridge"); } }; addEventListener("keydown", k); onCleanup(() => removeEventListener("keydown", k)); });
+  onMount(() => { const k = (e: KeyboardEvent) => { const el = e.target as HTMLElement, typing = /INPUT|TEXTAREA|SELECT/.test(el.tagName) || !!el.closest?.(".xterm"); if ((e.key === "/" && !typing) || (e.key === "k" && (e.metaKey || e.ctrlKey))) { e.preventDefault(); input.focus(); } else if (e.key === "Escape" && !typing) { if (answer()) dismiss(); else go("bridge"); } }; addEventListener("keydown", k); onCleanup(() => removeEventListener("keydown", k)); });
   return <div class="askbar">
     <Show when={list().length}><ul class="tray hints" id="hints" role="listbox" aria-label="Suggestions"><For each={list()}>{(h, i) => <li role="option" id={`hint-${i()}`} aria-selected={i() === at()} onPointerDown={(e) => { e.preventDefault(); run(h); }}><span>{h.text}</span><span class="dim small">{h.more}</span></li>}</For></ul></Show>
     <Show when={!list().length && answer()}>{(a) => <div class="tray" role="status" aria-live="polite">
-      <button type="button" class="x" aria-label="Dismiss" onClick={() => setAnswer(undefined)}>×</button>
+      <button type="button" class="x" aria-label="Dismiss" onClick={dismiss}>×</button>
       <p class="voice">{a().speech}</p>
       <Show when={a().detail}><pre>{a().detail}</pre></Show>
       <Show when={a().did?.length}><ul class="list small dim"><For each={a().did}>{(d) => <li>{d}</li>}</For></ul></Show>
-      <Show when={a().proposal}><div class="row"><Btn look="gold" do={() => confirm(a())}>{a().proposal!.summary}</Btn><Btn do={() => setAnswer(undefined)}>Leave it</Btn></div></Show>
+      <Show when={a().proposal}><div class="row"><Btn look="gold" do={() => confirm(a())}>{a().proposal!.summary}</Btn><Btn do={dismiss}>Leave it</Btn></div></Show>
       <Show when={a().choices?.length}><div class="row"><For each={a().choices}>{(c) => <Btn do={() => ask(c)}>{c}</Btn>}</For></div></Show>
     </div>}</Show>
     <form onSubmit={submit}>

@@ -35,8 +35,8 @@ public sealed class Advisor(Control c)
         foreach (var s in c.Store.Services.All.Where(s => !s.Stopped && s.PreviewOf is null))
         {
             var name = $"{s.Project}/{s.Name}";
-            if (s.Engine is not null && s.Backup is not { Enabled: true })
-                yield return new(IdOf("nobackup", s.Id), "risk", $"{name} has no backups", "It is a database. If its disk goes, so does the data.", 0, 0, s.Id, "backup.policy", new() { ["service"] = name, ["enabled"] = true });
+            if (s.KeepsData && s.Backup is not { Enabled: true })
+                yield return new(IdOf("nobackup", s.Id), "risk", $"{name} has no backups", "What it stores is on one disk only. If that goes, so does the data.", 0, 0, s.Id, "backup.policy", new() { ["service"] = name, ["enabled"] = true });
             if (s.Kind is ServiceKind.Static or ServiceKind.Compose) continue;
 
             var (t, v) = c.Metrics.Range(s.Id, TimeSpan.FromDays(7));

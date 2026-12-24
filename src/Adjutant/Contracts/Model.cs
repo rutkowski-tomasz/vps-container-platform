@@ -284,6 +284,8 @@ public sealed record BackupRun
     public double Seconds { get; init; }
     /// <summary>For how long the service stood still while its files were copied.</summary>
     public double Still { get; init; }
+    /// <summary>Asked for rather than scheduled. These have their own count, so that asking often cannot push the nightly ones out.</summary>
+    public bool Extra { get; init; }
 }
 
 public sealed record User

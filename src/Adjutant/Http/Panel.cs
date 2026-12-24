@@ -250,6 +250,7 @@ public sealed class Panel(Control c)
         {
             if (!_nodes.MayWrite(who, id)) throw new Refusal("Not from this node.", 403);
             Limit(ctx, 64L << 30);
+            c.Blobs.NeedRoom(ctx.Request.ContentLength ?? 0);
             var target = c.Blobs.PathOf(id);
             var part = target + ".part";
             try { await using (var f = File.Create(part)) await ctx.Request.Body.CopyToAsync(f, ctx.RequestAborted); File.Move(part, target, true); }

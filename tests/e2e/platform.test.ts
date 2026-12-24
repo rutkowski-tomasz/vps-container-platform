@@ -58,6 +58,9 @@ test("CLI exit codes tell scripts what happened", async () => {
   expect((await adj(["service.list", "--project", "cli", "--json"])).out).toBe((await adj(["service.list", "project=cli", "--json"])).out);
   expect((await adj(["project.create", "--name=cli-flags", "stray"])).err).toContain("'stray' does not belong to anything");
   expect((await adj(["project.create", "--name"])).err).toContain("--name needs a value");
+  expect((await adj(["service.delete", "--delete-data", "no", "--service", "cli/none"])).err).toContain("cli/none"); // "no" is an answer, not a service
+  expect((await adj(["service.delete", "--delete-data=maybe", "--service", "cli/none"])).err).toContain("yes or no");
+  expect((await adj(["service.delete", "cli/none", "service=cli/other"])).err).toContain("given twice");
   const bad = await adj(["ls"], { token: "adj_wrong" });
   expect(bad.code).toBe(1);
   const t = (await call("token.create", { name: "cli-ci", scope: "read", askAbove: true })).data;

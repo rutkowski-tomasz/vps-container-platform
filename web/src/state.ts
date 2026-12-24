@@ -92,9 +92,9 @@ export function say(text: string, bad = false) {
 }
 
 /** Runs an action. Success says what happened; failure says why. Resolves to undefined when it failed. */
-export async function act<T = any>(action: string, args: object = {}, quiet = false): Promise<Reply<T> | undefined> {
+export async function act<T = any>(action: string, args: object = {}, quiet = false, explain?: (error: string) => string | undefined): Promise<Reply<T> | undefined> {
   try { const r = await link.call(action, args); if (!quiet) say(r.text.split("\n")[0].replace(/ Follow it with .*$/, "")); return r; }
-  catch (e) { say(e instanceof Refused ? e.message.split("\n")[0] : String(e), true); if (e instanceof Refused && e.status === 401) location.reload(); }
+  catch (e) { say(e instanceof Refused ? (explain?.(e.message) ?? e.message.split("\n")[0]) : String(e), true); if (e instanceof Refused && e.status === 401) location.reload(); }
 }
 /** Reads something, failing loudly only to the caller. */
 export const get = async <T = any>(action: string, args: object = {}): Promise<T> => (await link.call(action, args)).data as T;

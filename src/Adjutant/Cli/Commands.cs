@@ -246,6 +246,8 @@ public static class Commands
 
     private static string Need(List<string> args, string what) => args.Count > 0 ? args[0] : throw new Refusal($"Which {what}?");
 
+    private static bool? Flag(string word) => word switch { "true" or "yes" or "on" or "1" => true, "false" or "no" or "off" or "0" => false, _ => null };
+
     /// <summary>key=value pairs, typed by the action's schema. A bare first word fills the first required argument.</summary>
     private static async Task<JsonObject> Arguments(Remote r, string action, List<string> args)
     {
@@ -263,7 +265,7 @@ public static class Commands
                 var cut = arg.IndexOf('=');
                 var name = Regex.Replace(arg[2..(cut < 0 ? arg.Length : cut)], "-(.)", m => m.Groups[1].Value.ToUpperInvariant());
                 if (cut >= 0) arg = name + arg[cut..];
-                else if (props[name]?["type"]?.GetValue<string>() == "boolean" && (n + 1 == args.Count || args[n + 1] is not ("true" or "false"))) arg = name + "=true";
+                else if (props[name]?["type"]?.GetValue<string>() == "boolean" && (n + 1 == args.Count || Flag(args[n + 1]) is null)) arg = name + "=true";
                 else if (n + 1 < args.Count) arg = $"{name}={args[++n]}";
                 else throw new Refusal($"--{name} needs a value.");
             }
@@ -273,10 +275,11 @@ public static class Commands
             var dot = key.IndexOf('.');
             if (dot > 0) { (o[key[..dot]] ??= new JsonObject()).AsObject()[key[(dot + 1)..]] = value; continue; } // env.KEY=value
             if (!props.ContainsKey(key)) throw new Refusal($"{action} has no argument '{key}'. It takes: {string.Join(", ", props.Select(p => p.Key))}");
+            if (o.ContainsKey(key)) throw new Refusal($"{key} is given twice.");
             if (value.StartsWith('@') && File.Exists(value[1..])) value = File.ReadAllText(value[1..]);
             o[key] = props[key]?["type"]?.GetValue<string>() switch
             {
-                "boolean" => value is "true" or "yes" or "1" or "on",
+                "boolean" => Flag(value) ?? throw new Refusal($"{key} is yes or no, not '{value}'."),
                 "integer" => long.TryParse(value, out var whole) ? whole : throw new Refusal($"{key} must be a whole number."),
                 "number" => double.TryParse(value, System.Globalization.CultureInfo.InvariantCulture, out var d) ? d : throw new Refusal($"{key} must be a number."),
                 "object" or "array" => JsonNode.Parse(value),

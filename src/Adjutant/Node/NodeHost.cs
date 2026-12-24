@@ -377,7 +377,7 @@ public sealed class NodeHost : IAsyncDisposable
             else
             {
                 var data = await Reconciler.DataOf(t.ServiceId!, t.Volumes, ct);
-                if (data.Count == 0) return new TaskDone(t.TaskId, false, "It has not stored anything on this server yet.", 1);
+                if (data.Count == 0) return new TaskDone(t.TaskId, false, NothingYet, 1);
                 if (!await Docker.HasImage(Tools, ct)) await Docker.Pull(Tools, null, null, ct); // now, not while the service stands still
                 var need = await SizeOf(data, ct);
                 var disk = new DriveInfo(_dataDir);
@@ -413,6 +413,7 @@ public sealed class NodeHost : IAsyncDisposable
     }
 
     private const string Tools = "alpine:3.22";
+    public const string NothingYet = "It has not stored anything on this server yet.";
 
     /// <summary>Runs a command in a throwaway container that sees the data below /data, so root-owned files and any volume driver work.</summary>
     private static Task<Proc.Result> Toolbox(List<(string Name, string Source)> data, string mode, string[] options, string[] command, CancellationToken ct) =>

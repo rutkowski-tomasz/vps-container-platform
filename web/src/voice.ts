@@ -14,7 +14,7 @@ export function setAnswer(a?: Answer) {
   clearTimeout(fade); putAnswer(a); settled = !a?.go;
   if (a && !a.proposal && !a.detail && !a.choices?.length) fade = setTimeout(() => putAnswer(undefined), Math.max(7000, a.speech.length * 75));
 }
-createRoot(() => createEffect(on(place, () => { if (settled) setAnswer(undefined); settled = true; }, { defer: true })));
+createRoot(() => createEffect(on(place, () => { if (settled) dismiss(); settled = true; }, { defer: true })));
 export { answer };
 export const [briefing, setBriefing] = createSignal("");
 const recall = () => { try { return localStorage.getItem("aloud"); } catch { return null; } };
@@ -53,9 +53,13 @@ export async function ask(text: string, spoken = false) {
   } catch (e) { setMode("idle"); setAnswer({ speech: (e as Error).message, by: "rules", conversation: talk ?? "" }); }
 }
 
+/** What was proposed has been answered with a button or waved away, so a later "yes" must not mean it. */
+export function dismiss() { const a = answer(); if (a?.proposal) forget(a); setAnswer(undefined); }
+const forget = (a: Answer) => void act("ask", { text: "never mind", conversation: a.conversation }, true);
+
 export async function confirm(a: Answer) {
   if (!a.proposal) return;
-  setMode("thinking");
+  setMode("thinking"); forget(a);
   const r = await act(a.proposal.action, a.proposal.args, true); setMode("idle");
   if (r) { const text = r.text.split("\n")[0]; setAnswer({ speech: text, by: a.by, conversation: a.conversation }); if (aloud()) speak(text); } else setAnswer(undefined);
 }

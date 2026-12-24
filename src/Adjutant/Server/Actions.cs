@@ -37,6 +37,13 @@ public sealed record Call(Control C, Actor Actor, ApiToken? Token, CancellationT
         throw new NeedsPerson(reach);
     }
 
+    /// <summary>Letting go of something that cannot be brought back takes the same trust as deleting it.</summary>
+    public void MayLose(string what)
+    {
+        if (Token is null or { Scope: Risk.Destructive } || Allowed.Contains(what)) return;
+        throw new NeedsPerson([what]) { Lead = "It cannot be undone", Refusal = $"This token may not delete anything, and this would {what}." };
+    }
+
     public Service Service(string reference)
     {
         var s = C.Find(reference);
@@ -117,6 +124,7 @@ public sealed partial class Actions
     {
         var m = e.Message;
         if (m.Contains("missing required properties", StringComparison.Ordinal)) return "missing " + string.Join(", ", m.Split('\'').Where((_, i) => i % 2 == 1).Skip(1)) + ".";
+        if (m.Contains("uplicate", StringComparison.Ordinal)) return "an argument is given twice.";
         // Ignoring a name nobody knows would report success for something that never happened.
         if (m.Contains("could not be mapped", StringComparison.Ordinal)) return $"there is no argument '{m.Split('\'')[1]}'.";
         return e.Path is { Length: > 1 } ? $"'{e.Path[2..]}' has the wrong type." : "the arguments are not valid JSON.";
@@ -151,8 +159,8 @@ public sealed partial class Actions
         try { return await Run(def, args, actor, token, ct); }
         catch (NeedsPerson e)
         {
-            if (token is not { AskAbove: true }) throw new Refusal($"This token may not give anything access to the server itself: {e.Message}.", 403);
-            return await Ask(def, args, actor, token, ct, patience, why, e.Reasons);
+            if (token is not { AskAbove: true }) throw new Refusal(e.Refusal, 403);
+            return await Ask(def, args, actor, token, ct, patience, why, e);
         }
     }
 
@@ -174,7 +182,7 @@ public sealed partial class Actions
 
     // ── Approvals ───────────────────────────────────────────────────────────
 
-    private async Task<Reply> Ask(ActionDef def, JsonElement args, Actor actor, ApiToken token, CancellationToken ct, TimeSpan patience, string? why, IReadOnlyList<string>? reach = null)
+    private async Task<Reply> Ask(ActionDef def, JsonElement args, Actor actor, ApiToken token, CancellationToken ct, TimeSpan patience, string? why, NeedsPerson? needs = null)
     {
         var raw = args.ValueKind == JsonValueKind.Undefined ? "{}" : args.GetRawText();
         var text = args.ValueKind == JsonValueKind.Undefined ? "{}" : Redaction.Arguments(args);
@@ -189,8 +197,8 @@ public sealed partial class Actions
             if (approval is null)
             {
                 isNew = true;
-                approval = new Approval { Id = Ids.New("apr"), Action = def.Name, Args = text, Summary = Describe(def, text) + (reach is null ? "" : $". It would control the server: {string.Join("; ", reach)}"), By = actor, Why = Text.Clip(why, 500), CreatedAt = DateTimeOffset.UtcNow };
-                _c.Store.SetValue("approval:" + approval.Id, _c.Vault.Seal(new JsonObject { ["args"] = raw, ["project"] = token.Project, ["reach"] = reach is null ? null : new JsonArray([.. reach.Select(r => (JsonNode?)r)]) }.ToJsonString()));
+                approval = new Approval { Id = Ids.New("apr"), Action = def.Name, Args = text, Summary = Describe(def, text) + (needs is null ? "" : $". {needs.Lead}: {needs.Message}"), By = actor, Why = Text.Clip(why, 500), CreatedAt = DateTimeOffset.UtcNow };
+                _c.Store.SetValue("approval:" + approval.Id, _c.Vault.Seal(new JsonObject { ["args"] = raw, ["project"] = token.Project, ["reach"] = needs is null ? null : new JsonArray([.. needs.Reasons.Select(r => (JsonNode?)r)]) }.ToJsonString()));
                 _c.Store.Approvals.Put(approval);
             }
             if (!_pending.TryGetValue(approval.Id, out done!)) _pending[approval.Id] = done = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -238,7 +246,7 @@ public sealed partial class Actions
             "domain.add" => $"Point {V("host")} at {s}",
             "domain.remove" => $"Take {V("host")} away from {s}",
             "backup.run" => $"Back up {s}",
-            "backup.restore" => $"Overwrite the data of {s} with {(V("backup") is { Length: > 0 } b ? $"backup {b}" : "its latest backup")}",
+            "backup.restore" => $"Overwrite the data of {s} with {(V("backup") is { Length: > 0 } b ? $"backup {b}" : "its latest backup")}{(On("skipCopy") ? ", without keeping a copy of what is there now" : "")}",
             "secret.set" => $"{(V("value").Length == 0 ? "Remove" : "Store")} the credential {V("name")}",
             "settings.update" => $"Change the settings {string.Join(", ", others)}",
             "token.create" => $"Create an access token for {V("name")}, for {(V("scope") is { Length: > 0 } sc ? sc : "write")} actions",
@@ -295,7 +303,8 @@ public sealed partial class Actions
 
     /// <summary>What the requester gets to read once its request ran.</summary>
     internal string? ResultFor(Approval a, string? tokenId) =>
-        a.By.TokenId == tokenId && _c.Store.GetValue("approval-result:" + a.Id) is { } kept ? _c.Vault.Unseal(kept) : a.Result;
+        a.By.TokenId != tokenId || _c.Store.GetValue("approval-result:" + a.Id) is not { } kept ? a.Result
+        : tokenId == "assistant" && Assist.Telegram.Secretive.Contains(a.Action) ? "The answer is a secret, so it is not repeated in a conversation. Get it in the control room." : _c.Vault.Unseal(kept);
 
     public void ExpireOld()
     {

@@ -18,10 +18,11 @@ public sealed class TestFleet : IAsyncDisposable
     public sealed class Wire(Hub hub, string node) : INodeConnection
     {
         public List<LinkMessage> Sent { get; } = [];
+        public Func<RunTask, TaskDone> Answer { get; set; } = t => new TaskDone(t.TaskId, true, "done", 0);
         public void Send(LinkMessage message)
         {
             lock (Sent) Sent.Add(message);
-            if (message is RunTask t) _ = Task.Run(() => hub.Receive(node, new TaskDone(t.TaskId, true, "done", 0)));
+            if (message is RunTask t) _ = Task.Run(() => hub.Receive(node, Answer(t)));
         }
         public void Close() { }
         public NodeSpec Spec { get { lock (Sent) return Sent.OfType<Desired>().Last().Spec; } }

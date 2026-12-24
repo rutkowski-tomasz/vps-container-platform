@@ -43,7 +43,7 @@ public sealed record Answer(string Speech)
 /// </summary>
 public sealed class Assistant
 {
-    private sealed class Talk { public DateTimeOffset Last; public Proposal? Pending; public string? Subject; public readonly SemaphoreSlim Turn = new(1, 1); public List<JsonNode> Messages = []; public bool Tainted; }
+    private sealed class Talk { public DateTimeOffset Last, Asked; public Proposal? Pending, Open; public bool Model; public string? Subject; public readonly SemaphoreSlim Turn = new(1, 1); public List<JsonNode> Messages = []; public bool Tainted; }
 
     private readonly Control _c;
     private readonly Dictionary<string, Talk> _talks = [];
@@ -78,6 +78,9 @@ public sealed class Assistant
         await talk.Turn.WaitAsync(call.Ct);
         try
         {
+            // A question is answered by the very next message or not at all: a "yes" to something else must not mean it.
+            talk.Open = talk.Asked > DateTimeOffset.UtcNow - Patience ? talk.Pending : null;
+            talk.Pending = null;
             var answer = await Rules(call, text, talk);
             if (answer is null)
             {
@@ -90,11 +93,15 @@ public sealed class Assistant
                 }
                 else answer = Lost(call, text);
             }
-            if (answer.Proposal is not null) talk.Pending = answer.Proposal;
+            talk.Pending = answer.Proposal;
+            talk.Asked = DateTimeOffset.UtcNow;
+            talk.Model = answer.By == "claude";
             return answer with { Conversation = id };
         }
         finally { talk.Turn.Release(); }
     }
+
+    private static readonly TimeSpan Patience = TimeSpan.FromMinutes(10);
 
     /// <summary>What was proposed has been answered some other way, so a later "yes" must not mean it.</summary>
     public void Forget(Actor actor, string conversation) { lock (_talks) if (_talks.TryGetValue($"{actor.Name}|{conversation}", out var talk)) talk.Pending = null; }
@@ -121,8 +128,10 @@ public sealed class Assistant
         static Func<Ctx, Task<Answer?>> F(Func<Ctx, Answer?> f) => x => Task.FromResult(f(x));
         return
         [
-            (R(@"^(yes|yep|yeah|sure|do it|do that|go ahead|go|confirm|confirmed|approve|approved|allow it|make it so|affirmative|proceed)$"), Yes),
-            (R(@"^(no|nope|cancel|never ?mind|don't|stop that|deny|deny it|forget it|leave it)$"), No),
+            (R(@"^(yes|yep|yeah|sure|do it|do that|go ahead|go|confirm|confirmed|make it so|affirmative|proceed)$"), Yes),
+            (R(@"^(approved?|allow)( (it|that|this|the request))?$"), x => x.Talk.Open is null ? Waiting(x) : Yes(x)),
+            (R(@"^(no|nope|cancel|never ?mind|don't|stop that|forget it|leave it|cancel (it|that))$"), F(x => x.Talk.Open is not null ? new Answer("All right, I left it as it is.") : x.Talk.Model ? null : new Answer("Nothing to cancel."))),
+            (R(@"^(deny|refuse|reject)( (it|that|this|the request))?$"), Refuse),
             (R(@"^(status|report|status report|briefing|brief me|sitrep|how are (things|we|you)( doing| going)?|how is everything( doing| going)?|what's (up|new|going on|the status)|good (morning|afternoon|evening)|hello|hi|hey|anything (wrong|new|i should know)|is everything (ok|okay|fine|alright)|what needs (me|my attention|attention))\b.*$"), F(x => new Answer(_c.Briefing.Compose(x.Call)) { Go = "bridge" })),
             (R(@"^(set|add|change) (?<key>[a-z_][a-z0-9_]*) ?(=|to) ?(?<value>\S+) (on|in|for|to) (?<rest>.+)$"), SetEnv),
             (R(@"\b(what's wrong|what is wrong|wrong with|why (is|does|did|has|was|are)|diagnose|investigate|debug|troubleshoot|what happened (to|with)|what's happening with|check( on)?|how is|how's)\b"), x => WithService(x, Explain, quiet: true)),
@@ -146,14 +155,14 @@ public sealed class Assistant
             (R(@"^(back ?up|dump|take a backup of|make a backup of)\b"), x => WithService(x, (y, s) => Do(y, "backup.run", Ref(s), $"back up {s.Name}"))),
             (R(@"^restore\b"), x => WithService(x, (y, s) => Do(y, "backup.restore", Ref(s), $"restore the latest backup of {s.Name}", null, "It replaces the data the service has now; a safety copy is made first."))),
             (R(@"^(add|connect|point|attach|assign|use|map)\b.*?(?<host>(\*\.)?([a-z0-9-]+\.)+[a-z]{2,})\b.*?\b(to|for|on|at)\b (?<rest>.+)$"), x => WithService(x with { Text = x["rest"] }, (y, s) => Do(y, "domain.add", Ref(s, ("host", x["host"])), $"add {x["host"]} to {s.Name}"))),
-            (R(@"^(delete|remove|destroy|drop)\b"), x => WithService(x, (y, s) => Do(y, "service.delete", Ref(s), $"delete {s.Name}", null, s.Volumes.Count > 0 ? "Its volumes are kept." : null))),
+            (R(@"^(delete|remove|destroy|drop)\b"), x => WithService(x, (y, s) => Do(y, "service.delete", Ref(s), $"delete {s.Name}", null, s.KeepsData ? "What it has stored is kept." : null))),
             (R(@"\b(save|cheaper|optimi[sz]e|optimi[sz]ation|waste|wasting|suggest|suggestions?|advice|recommend|recommendations?|improve)\b"), F(x => Advice(x.Call))),
             (R(@"\b(costs?|spend|spending|pay|paying|bill|expensive|money|budget)\b"), F(x => { if (!x.Call.SeesFleet()) return new Answer(Limited); var r = _c.Advisor.CostReport(); return new Answer(r.Text.Split('\n')[0]) { Go = "costs", Detail = r.Text }; })),
             (R(@"^(what|which|who|show|list)\b.*\b(memory|ram|cpu|processor|traffic|requests|busiest|biggest|heaviest|slowest)\b"), F(Top)),
             (R(@"\b(what changed|what happened|what did|who (did|deployed|changed)|history|activity|recently|recent changes)\b"), F(x => { var l = _c.Store.RecentActivity(x.Call.SeesFleet() ? 8 : 200).Where(x.Call.Sees).Take(8).ToList(); return new Answer(l.Count == 0 ? "Nothing has happened yet." : string.Join(" ", l.Take(3).Select(a => Sentence($"{Text.Ago(a.At)}, {Briefing.Lower(a.Text)}")))) { Go = "activity", Detail = string.Join("\n", l.Select(a => $"{Text.Ago(a.At)}  {a.By.Name}: {a.Text}")) }; })),
             (R(@"^(order|buy|provision|rent|get|add|create) (me )?(a |an |another )?(new )?(?<type>c[a-z]{2,3}\d{2})( (server|node|vps|machine))?( in (?<region>[a-z0-9-]+))?$"), Order),
             (R(@"^(add|join|connect|register|bring|new|get|attach) (me )?(a |an |another |new |my )*(server|node|vps|machine|box)\b"), Join),
-            (R(@"^(?<verb>approve|allow|deny|reject|refuse)\b"), Decide),
+            (R(@"^(?<verb>approve|allow|deny|reject|refuse)\b"), x => x["verb"] is "approve" or "allow" ? Waiting(x) : Refuse(x)),
             (R(@"^(install|add|deploy|set up|launch|spin up|give me|i need|get|run|create|start)\b (me |a |an |the |us )*(?<what>.+)$"), Template),
             (R(@"^(go to|open|show|show me|take me to|display|view|see|list|find|where is|focus on)\b (?<rest>.+)$"), F(Show)),
             (R(@"^(help|what can you do|commands)$"), F(_ => new Answer("Tell me what you want in plain words. I can release, roll back, restart, scale, move and diagnose services, add databases and apps from the catalogue, connect domains, run backups, add servers, and tell you what things cost.") { Choices = ["What needs me?", "Which service uses the most memory?", "How can I save money?"] })),
@@ -238,26 +247,37 @@ public sealed class Assistant
 
     private async Task<Answer?> Yes(Ctx x)
     {
-        if (x.Talk.Pending is { } p) { x.Talk.Pending = null; return await Run(x, p.Action, p.Args, null); }
-        return await Decide(x) ?? new Answer("There is nothing waiting for a yes.");
+        if (x.Talk.Open is { } p) return await Run(x, p.Action, p.Args, null);
+        return x.Talk.Model ? null : await Waiting(x); // Claude asked something in its own words, so the answer is Claude's
     }
 
-    private async Task<Answer?> No(Ctx x)
+    /// <summary>
+    /// Reads an agent's request out and asks about exactly that one. A bare "yes" never allows anything the person has not
+    /// just been told, because requests arrive at any moment.
+    /// </summary>
+    private Task<Answer?> Waiting(Ctx x)
     {
-        if (x.Talk.Pending is not null) { x.Talk.Pending = null; return new Answer("All right, I left it as it is."); }
-        return await Decide(x) ?? new Answer("Nothing to cancel.");
+        var open = Requests(x);
+        return Task.FromResult<Answer?>(open switch
+        {
+            [] => new Answer("There is nothing waiting for a yes."),
+            [var a] when a.Args.Length > 2000 => new Answer($"{a.By.Name} asks for permission: {a.Summary}. The request is too long to read out, so decide in the control room.") { Go = "bridge" },
+            [var a] => new Answer($"{a.By.Name} asks for permission: {a.Summary}. Shall I allow it?") { Detail = $"{a.Action} {a.Args}", Proposal = new Proposal("approval.decide", new() { ["id"] = a.Id, ["approve"] = true }, $"allow {a.By.Name}") },
+            _ => new Answer($"{open.Count} requests are waiting. Decide on them one at a time on the bridge.") { Go = "bridge" },
+        });
     }
 
-    private async Task<Answer?> Decide(Ctx x)
+    private async Task<Answer?> Refuse(Ctx x)
     {
-        if (x.Call.Actor.Kind != ActorKind.Human) return null;
-        var open = _c.Store.Approvals.All.Where(a => a.Status == ApprovalStatus.Pending).OrderBy(a => a.CreatedAt).ToList();
-        if (open.Count == 0) return null;
-        if (open.Count > 1) return new Answer($"{open.Count} requests are waiting. Decide on them one at a time on the bridge.") { Go = "bridge" };
-        var yes = !Regex.IsMatch(x.Text, "^(no|nope|cancel|deny|reject|refuse|don't|never)");
-        var r = await _c.Actions.Decide(open[0].Id, yes, x.Call.Actor, x.Call.Ct);
-        return new Answer(yes ? $"Allowed. {Sentence(r.Text.Split('\n')[0])}" : $"Denied. {open[0].By.Name} has been told.");
+        if (x.Talk.Open is { Action: not "approval.decide" }) return new Answer("All right, I left it as it is.");
+        var id = x.Talk.Open?.Args["id"]!.GetValue<string>();
+        var open = Requests(x);
+        if ((id is null ? open is [var only] ? only : null : open.Find(a => a.Id == id)) is not { } a) return open.Count > 1 ? await Waiting(x) : new Answer("Nobody is waiting for an answer.");
+        await _c.Actions.Decide(a.Id, false, x.Call.Actor, x.Call.Ct);
+        return new Answer($"Denied. {a.By.Name} has been told.");
     }
+
+    private List<Approval> Requests(Ctx x) => x.Call.Actor.Kind != ActorKind.Human ? [] : [.. _c.Store.Approvals.All.Where(a => a.Status == ApprovalStatus.Pending).OrderBy(a => a.CreatedAt)];
 
     private Task<Answer?> SetEnv(Ctx x) => WithService(x with { Text = x["rest"] }, (y, s) =>
     {

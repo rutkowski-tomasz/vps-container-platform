@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Text;
 using System.Text.Json;
@@ -24,6 +25,8 @@ public sealed partial class Telegram(Control c) : IDisposable
     public static readonly string Api = (Environment.GetEnvironmentVariable("ADJ_TELEGRAM_URL") ?? "https://api.telegram.org").TrimEnd('/');
     private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(75) };
     private static readonly TimeSpan TooOld = TimeSpan.FromMinutes(5), ButtonLife = TimeSpan.FromMinutes(30);
+    /// <summary>A long backup must not keep the button that refuses an agent from working.</summary>
+    private static readonly TimeSpan Patience = TimeSpan.FromSeconds(10);
 
     [GeneratedRegex(@"^\d{5,20}:[A-Za-z0-9_-]{30,64}$")] private static partial Regex BotToken();
     public static bool IsBotToken(string s) => BotToken().IsMatch(s);
@@ -100,7 +103,7 @@ public sealed partial class Telegram(Control c) : IDisposable
         var wait = TimeSpan.Zero;
         // One at a time and in order: "set A=1 on api" and then "restart api" must not overtake each other.
         var inbox = Channel.CreateUnbounded<JsonNode>();
-        _ = Task.Run(async () => { try { await foreach (var u in inbox.Reader.ReadAllAsync(ct)) await Handle(chat, u, ct); } catch (OperationCanceledException) { } }, CancellationToken.None);
+        _ = Task.Run(async () => { try { await foreach (var u in inbox.Reader.ReadAllAsync(ct)) await Task.WhenAny(Handle(chat, u, ct), Task.Delay(Patience, ct)); } catch (OperationCanceledException) { } }, CancellationToken.None);
         while (!ct.IsCancellationRequested)
         {
             try
@@ -131,7 +134,7 @@ public sealed partial class Telegram(Control c) : IDisposable
         public string Token => token;
         public long Id => id;
         /// <summary>What the buttons under the last answer mean. Older buttons are dead, so a late tap cannot do something forgotten.</summary>
-        public Dictionary<string, JsonNode> Buttons = [];
+        public ConcurrentDictionary<string, JsonNode> Buttons = [];
         public DateTimeOffset Asked;
         public Actor Actor => new(ActorKind.Human, channel.Owner ?? "owner", Via);
     }
@@ -146,13 +149,23 @@ public sealed partial class Telegram(Control c) : IDisposable
         {
             if (press is not null) { await Pressed(chat, press, ct); return; }
             var m = update["message"]!;
+            if (m["forward_origin"] is not null) { await Send(chat.Token, chat.Id, "Somebody else wrote that, so I don't act on it. Tell me in your own words.", null, ct); return; }
             if (m["text"]?.ToString().Trim() is not { Length: > 0 } text) { await Send(chat.Token, chat.Id, "I can only read text here.", null, ct); return; }
             if (DateTimeOffset.FromUnixTimeSeconds(m["date"]!.GetValue<long>()) < DateTimeOffset.UtcNow - TooOld) { await Send(chat.Token, chat.Id, $"I was away when you wrote “{Escape(Text.Clip(text, 80))}”. Say it again if you still want it.", null, ct); return; }
-            await Ask(chat, text.StartsWith("/start", StringComparison.Ordinal) ? "status" : text.TrimStart('/').Replace('_', ' '), ct);
+            await Ask(chat, Order(text), ct);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
         catch (Refusal e) { await Try(chat, Escape(e.Message)); }
         catch (Exception e) { Log.Error("telegram", "message", e); await Try(chat, "Something broke on my side. The log in the control room says more."); }
+    }
+
+    /// <summary>Telegram's commands cannot hold a dash or a space, so /restart_api is how one says "restart api". Anything else is taken literally.</summary>
+    public static string Order(string text)
+    {
+        if (!text.StartsWith('/')) return text;
+        var end = text.IndexOf(' ');
+        var command = (end < 0 ? text : text[..end]).TrimStart('/').Split('@')[0].Replace('_', ' ');
+        return command == "start" ? "status" : command + (end < 0 ? "" : text[end..]); // a start may carry an old pairing code
     }
 
     private async Task Try(Chat chat, string html) { try { await Send(chat.Token, chat.Id, html, null, CancellationToken.None); } catch (Exception e) { Log.Warn("telegram", e.Message); } }
@@ -209,7 +222,17 @@ public sealed partial class Telegram(Control c) : IDisposable
 
     public static JsonNode Button(string label, string data) => new JsonObject { ["text"] = Text.Clip(label, 60), ["callback_data"] = data };
 
-    public static JsonArray For(Approval a) => new(new JsonArray(Button("Allow", "allow:" + a.Id), Button("Refuse", "refuse:" + a.Id)));
+    /// <summary>An agent's request in full, because nobody should allow what they cannot see. If it does not fit, only refusing is offered.</summary>
+    public static (string Text, JsonArray Buttons) For(Approval a, string? panel)
+    {
+        var exact = JsonNode.Parse(a.Args)!.ToJsonString(new JsonSerializerOptions(J.Wire.Options) { WriteIndented = true });
+        var fits = exact.Length <= 2500;
+        var row = new JsonArray();
+        if (fits) row.Add(Button("Allow", "allow:" + a.Id));
+        else if (panel is not null) row.Add((JsonNode)new JsonObject { ["text"] = "Read it in the control room", ["url"] = panel });
+        row.Add(Button("Refuse", "refuse:" + a.Id));
+        return ($"{Text.Clip(a.Summary, 400)}\n\n{a.Action} {(fits ? exact : "is too long to show here, so allow it only in the control room.")}{(a.Why is null ? "" : $"\n\n{a.By.Name} says: {a.Why}")}", new(row));
+    }
 
     public static JsonArray For(Incident i, bool service)
     {

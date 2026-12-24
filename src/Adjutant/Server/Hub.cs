@@ -121,6 +121,15 @@ public sealed class BlobStore(string dir) : Node.IBlobs
         return Path.Combine(dir, id);
     }
 
+    /// <summary>Refuses what would fill the disk: the control plane's own database is on it, and so are the services of a single server.</summary>
+    public void NeedRoom(long bytes)
+    {
+        Directory.CreateDirectory(dir);
+        var disk = new DriveInfo(dir);
+        var spare = Math.Max(0, disk.AvailableFreeSpace - disk.TotalSize / 20);
+        if (bytes > spare) throw new Refusal($"The control plane's disk has no room for this: it is {Text.Bytes(bytes)} and {Text.Bytes(spare)} can be used. Keep fewer backups, or send them to object storage in Settings.", 507);
+    }
+
     public Task Fetch(string id, string toFile, CancellationToken ct)
     {
         var path = id == "self" ? Environment.ProcessPath! : PathOf(id);
@@ -129,7 +138,7 @@ public sealed class BlobStore(string dir) : Node.IBlobs
         return Task.CompletedTask;
     }
 
-    public Task Put(string id, string file, CancellationToken ct) { File.Copy(file, PathOf(id), true); return Task.CompletedTask; }
+    public Task Put(string id, string file, CancellationToken ct) { NeedRoom(new FileInfo(file).Length); File.Copy(file, PathOf(id), true); return Task.CompletedTask; }
     public void Delete(string id) { try { File.Delete(PathOf(id)); } catch (IOException) { /* retried by the next sweep */ } }
 
     /// <summary>Images are needed until every node has them; site bundles as long as a node might join.</summary>

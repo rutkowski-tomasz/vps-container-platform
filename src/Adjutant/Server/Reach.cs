@@ -5,7 +5,13 @@ using System.Text.RegularExpressions;
 namespace Adjutant.Server;
 
 /// <summary>An action found out, before changing anything, that a person has to agree first.</summary>
-public sealed class NeedsPerson(IReadOnlyList<string> reasons) : Exception(string.Join("; ", reasons)) { public IReadOnlyList<string> Reasons => reasons; }
+public sealed class NeedsPerson(IReadOnlyList<string> reasons) : Exception(string.Join("; ", reasons))
+{
+    public IReadOnlyList<string> Reasons => reasons;
+    public string Lead { get; init; } = "It would control the server";
+    /// <summary>For a token that may not even ask.</summary>
+    public string Refusal { get; init; } = $"This token may not give anything access to the server itself: {string.Join("; ", reasons)}.";
+}
 
 /// <summary>
 /// What a compose file asks of the server itself, outside its own containers. A stack that may do these things can do

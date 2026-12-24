@@ -67,15 +67,25 @@ test("an agent's request can be allowed or refused from the chat", async () => {
   const agent = (await call("token.create", { name: "helper", scope: "read" })).data.token;
   const restart = () => call("service.restart", { service: "tg/bell" }, { token: agent });
   await restart(); const card = await next("the request", "helper asks for permission");
+  expect(card.text).toContain('service.restart {\n  "service": "tg/bell"\n}'); // exactly what would run
   tap(data(card, "Allow")); await next("the outcome", "estart");
   await restart(); tap(data(await next("the request", "helper asks"), "Refuse")); await next("the refusal", "Denied");
   expect((await call("approval.list")).data.filter((a: any) => a.by.name === "helper").length).toBe(0);
+  const long = "echo " + "x".repeat(4000) + "; echo hidden";
+  await call("service.exec", { service: "tg/bell", command: long }, { token: agent });
+  const big = await next("the long request", "helper asks"); expect(data(big, "Allow")).toBeUndefined();
+  await said("leave it", "Nothing to cancel"); await said("yes", "too long to read out");
+  tap(data(big, "Refuse")); await next("the refusal", "Denied");
+  await restart(); await next("the request", "helper asks");
+  expect(data(await said("yes", "Shall I allow it?"), "Allow helper")).toStartWith("do:"); // told first, allowed second
+  await said("yes", "Allowed");
 }, T);
 
 test("secrets stay out of the chat, and orders that waited too long are not carried out", async () => {
   await said("add a server", "chat is not the place");
   write("restart bell", me, { date: Math.floor(Date.now() / 1000) - 3600 });
   expect((await next("the stale order", "I was away")).text).toContain("restart bell");
+  await (write("delete bell", me, { forward_origin: { type: "user" } }), next("a forwarded message", "Somebody else wrote that"));
   write("", me, { text: undefined, voice: {} }); await next("a voice message", "only read text");
   const logs = await said("/logs bell", "<pre>"); expect(logs.parse_mode).toBe("HTML");
   await said("logs of <b>bell", ""); // markup in a message cannot break the answer
